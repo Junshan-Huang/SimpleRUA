@@ -1,5 +1,6 @@
 """A SAPIEN renderer and physics process shared by the two bundled environments."""
 import multiprocessing as mp
+import time
 
 import numpy as np
 import sapien
@@ -101,7 +102,8 @@ class Panda:
         self.commands, worker = ctx.Pipe()
         published = ctx.Value("q", -1)
         self.process = ctx.Process(target=physics.run, daemon=True, args=(
-            self.load, self.directory, self.gripper, output, published, self.shutdown, worker, self.spec.fps))
+            self.load, self.directory, self.gripper, output, published, self.shutdown, worker,
+            self.spec.fps, self.spec.metadata.get('host_timing', False)))
         self.process.start()
         output.close()
         worker.close()
@@ -125,22 +127,33 @@ class Panda:
                 continue
             if zero is None:
                 zero = row["mono_ns"]
+            timing = row.get("host")
+            if timing is not None:
+                timing["received_ns"] = time.monotonic_ns()
             state = row["state"]
             now = (row["step"], row["moving"], state["left_contact"], state["right_contact"])
             key = np.array(row["q"] + [v for pose in row["poses"].values() for v in pose])
             rgb = None
             if previous is None or now != activity or n - last_render >= refresh_frames or moved(key, previous):
+                if timing is not None:
+                    timing["render_start_ns"] = time.monotonic_ns()
                 self.arm.qpos = key[:9]
                 for name, p in row["poses"].items():
                     self.scene.objects[name].entity.set_pose(sapien.Pose(p[:3], p[3:]))
                 rgb = observe(self.scene.scene, self.camera)
+                if timing is not None:
+                    timing["render_end_ns"] = time.monotonic_ns()
                 previous, activity, last_render = key, now, n
             seconds = (row["mono_ns"] - zero - row["paused_ns"]) / 1e9
+            if timing is not None:
+                timing["evaluate_start_ns"] = time.monotonic_ns()
             evaluation = self.evaluate(row, seconds)
+            if timing is not None:
+                timing["evaluate_end_ns"] = time.monotonic_ns()
             published.value = row["tick"]
             public = {k: state[k] for k in ("joints", "xyz", "quat_wxyz", "width", "yaw_deg") if k in state}
             yield Frame(row["tick"], rgb, public, evaluation, row["step"], row["moving"],
-                        row["paused_ns"], row["wall_ns"], row["mono_ns"], gripper_gap_m=state["width"])
+                        row["paused_ns"], row["wall_ns"], row["mono_ns"], gripper_gap_m=state["width"], host=timing)
             n += 1
 
     def close(self):

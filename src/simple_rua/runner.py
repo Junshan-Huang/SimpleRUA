@@ -37,7 +37,7 @@ def save_images(spec, dest, keys=("start", "goal")):
             print(path, flush=True)
 
 
-def collect(proc, trace, agent, log, harness=None):
+def collect(proc, trace, agent, log, harness=None, host_timing=False):
     name = harness.trace_name if harness else "agent.jsonl"
     with (trace / name).open("x") as stream:
         for line in proc.stdout:
@@ -53,7 +53,10 @@ def collect(proc, trace, agent, log, harness=None):
                 log(source=agent, **update, **stamp)
                 if update["event"] == "agent.error":
                     print(event, file=sys.stderr)
-    return proc.wait()
+    code = proc.wait()
+    if host_timing:
+        log("agent.reaped", source=agent, pid=proc.pid, code=code)
+    return code
 
 
 def stop_agent(proc, cleanup):
@@ -160,7 +163,10 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
                     proc = subprocess.Popen(cmd, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
                                             cwd=out / "work" if agent != "scripted" else None,
                                             start_new_session=True, text=True, env=proc_env)
-                    future = pool.submit(collect, proc, trace, agent, log, harness)
+                    if spec.metadata.get("host_timing"):
+                        log("agent.spawned", source=agent, pid=proc.pid)
+                    future = pool.submit(collect, proc, trace, agent, log, harness,
+                                         spec.metadata.get("host_timing", False))
                     future.add_done_callback(lambda _: stop.set())
             if not stop.is_set():
                 raise RuntimeError("Environment stream ended without termination or agent exit")

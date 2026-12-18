@@ -1,4 +1,5 @@
 """Panda control and the real-time physics loop in a dedicated worker."""
+import os
 import threading
 import time
 from collections import deque
@@ -38,6 +39,7 @@ class Physics:
         self.job = None
         self.lock = threading.Condition()
         self.pending = deque()
+        self.host_steps = None
         self.output, self.published, self.stop = output, published, stop
 
     def mark(self, event, **data):
@@ -140,7 +142,8 @@ class Physics:
         else:
             joints = self.arm.active_joints[:7]
             velocity = self.arm_velocity_targets(path, ends, current)
-        plan_ms = (time.monotonic_ns() - begin) / 1e6
+        planned = time.monotonic_ns()
+        plan_ms = (planned - begin) / 1e6
         if len(path) / PHYSICS_HZ >= 89:
             raise ValueError("Trajectory exceeds the 90 s tool timeout. Split the waypoint list.")
         with self.lock:
@@ -154,7 +157,7 @@ class Physics:
             self.job = req = dict(start=self.tick, path=path, velocity=velocity, ends=ends,
                                   index=0, joints=joints, tool=tool)
             self.mark("motion.begin", step=self.step, tool=tool, points=points, end_offsets=ends,
-                      plan_ms=round(plan_ms, 4))
+                      plan_ms=round(plan_ms, 4), plan_start_ns=begin, plan_end_ns=planned)
             self.lock.wait_for(lambda: "result" in req or self.stop.is_set(),
                                timeout=30 + len(path) / PHYSICS_HZ)
             if "result" not in req:
@@ -238,11 +241,16 @@ class Physics:
     def sample(self, paused_ns):
         now = time.monotonic_ns()
         state = self.measure()
-        self.output.send(dict(wall_ns=time.time_ns(), mono_ns=now, tick=self.tick,
-                              paused_ns=paused_ns, q=self.arm.qpos.tolist(), state=state,
-                              step=self.step, moving=self.job is not None,
-                              poses={k: obj.entity.pose.p.tolist() + obj.entity.pose.q.tolist()
-                                     for k, obj in self.env.objects.items()}))
+        sample = dict(wall_ns=time.time_ns(), mono_ns=now, tick=self.tick,
+                      paused_ns=paused_ns, q=self.arm.qpos.tolist(), state=state,
+                      step=self.step, moving=self.job is not None,
+                      poses={k: obj.entity.pose.p.tolist() + obj.entity.pose.q.tolist()
+                             for k, obj in self.env.objects.items()})
+        if self.host_steps is not None:
+            sample["host"] = dict(physics_pid=os.getpid(), advances=self.host_steps,
+                                  measured_ns=time.monotonic_ns())
+            self.host_steps = []
+        self.output.send(sample)
         self.pending.append(self.tick)
         return now
 
@@ -302,11 +310,18 @@ class Physics:
                     frame += 1
                     paused_ns += self.drain()
                     continue
-                self.advance()
+                if self.host_steps is None:
+                    self.advance()
+                else:
+                    begin = time.monotonic_ns()
+                    self.advance()
+                    self.host_steps.append((begin, time.monotonic_ns()))
 
 
-def run(load, directory, gripper, output, published, stop, commands, camera_hz):
+def run(load, directory, gripper, output, published, stop, commands, camera_hz, host_timing=False):
     physics = Physics(load(directory), gripper, output, published, stop)
+    if host_timing:
+        physics.host_steps = []
     worker = threading.Thread(target=physics.commands, args=(commands,), daemon=True)
     worker.start()
     try:

@@ -124,7 +124,11 @@ class Bridge:
         if tool not in self.allowed:
             raise ValueError(f"Tool unavailable: {tool}")
         if tool == "run":
-            return dict(data=sandbox.run(self.root, args["cmd"]))
+            meta["shell_start_ns"] = time.monotonic_ns()
+            try:
+                return dict(data=sandbox.run(self.root, args["cmd"]))
+            finally:
+                meta["shell_end_ns"] = time.monotonic_ns()
         if tool == "get_robot_spec":
             return dict(data=self.env.spec.get_robot_spec())
         if tool == "view_image":
@@ -146,7 +150,11 @@ class Bridge:
                 name = action["tool"]
                 if name not in MOTIONS or name not in self.allowed:
                     raise ValueError(f"Action {i}: unavailable motion {name}")
-            self.env.validate_actions(actions)
+            meta["validate_start_ns"] = time.monotonic_ns()
+            try:
+                self.env.validate_actions(actions)
+            finally:
+                meta["validate_end_ns"] = time.monotonic_ns()
             return self.motions(key, actions, meta)
         return dict(data=self.env.execute(tool, args))
 

@@ -53,6 +53,25 @@ class Codex(Harness):
     trace_name = "codex.jsonl"
     events = staticmethod(events)
 
+    @classmethod
+    def host_events(cls, trace):
+        # Native item boundaries timestamped by the reader, not model inference spans.
+        active = {}
+        with (trace / cls.trace_name).open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                event, stamp = row["event"], row["mono_ns"]
+                item = event.get("item", {})
+                kind = {"tool_call": "cli.call", "mcp_tool_call": "cli.mcp"}.get(item.get("type"))
+                if kind and event["type"] == "item.started":
+                    active[item["id"]] = (kind, item["tool"], item["id"], stamp)
+                elif kind and event["type"] == "item.completed":
+                    start = active.pop(item["id"], None)
+                    if start:
+                        yield (*start, stamp)
+        for start in active.values():
+            yield (*start, None)
+
     def environment(self):
         pythonpath = os.pathsep.join(filter(None, [str(PACKAGE.parent), os.environ.get("PYTHONPATH")]))
         return dict(os.environ, PATH=self.cli_path, TMPDIR=str(self.out), PYTHONPATH=pythonpath)

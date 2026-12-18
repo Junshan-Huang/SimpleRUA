@@ -113,6 +113,11 @@ class Harness(ABC):
     def events(event):
         """Map a native JSONL record to zero or more timeline updates."""
 
+    @classmethod
+    def host_events(cls, trace):
+        """Optional CLI receipt intervals as (kind, name, id, start_ns, end_ns)."""
+        return ()
+
     @staticmethod
     def shutdown_warning(first, info, code):
         return False

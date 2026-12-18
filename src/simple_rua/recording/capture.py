@@ -1,5 +1,6 @@
 """Record the environment's public camera and verbatim evaluation stream."""
 import json
+import os
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -64,6 +65,9 @@ class Recorder(ExitStack):
             self.source = self.count
 
         # Callers see pixels and the matching public state before any video work.
+        timing = sample.host
+        if timing is not None:
+            timing.update(pid=os.getpid(), publish_start_ns=time.monotonic_ns())
         publish(sample)
         published_ns = time.monotonic_ns()
         self.current = dict(task=self.spec.task_id, tick=sample.tick, wall_ns=sample.wall_ns,
@@ -78,6 +82,9 @@ class Recorder(ExitStack):
         meta = dict(frame=self.count, pts_us=pts, published_ns=published_ns, source_frame=self.source,
                     rendered=sample.rgb is not None, tick=sample.tick, wall_ns=sample.wall_ns,
                     mono_ns=sample.mono_ns, paused_ns=sample.paused_ns)
+        if timing is not None:
+            meta["host"] = timing
+            timing["report_end_ns"] = time.monotonic_ns()
         if self.count == 0:
             meta.update(fps=self.spec.fps, metadata=self.spec.metadata)
         if sample.gripper_gap_m is not None:
@@ -90,17 +97,26 @@ class Recorder(ExitStack):
             start = time.monotonic_ns()
             self.pending.popleft().result()
             meta["encoder_wait_ns"] = time.monotonic_ns() - start
+            if timing is not None:
+                timing["blocked_ns"] = start
+        if timing is not None:
+            timing["submit_ns"] = time.monotonic_ns()
         self.pending.append(self.encoder.submit(self._encode, sample.rgb, meta))
         self.count += 1
 
     def _encode(self, rgb, meta):
         import av
+        timing = meta.get("host")
+        if timing is not None:
+            timing["encode_start_ns"] = time.monotonic_ns()
         if rgb is not None:
             image = av.VideoFrame.from_ndarray(rgb, format="rgb24")
             self.frame = self.converter.reformat(image, format=self.stream.pix_fmt)
         self.frame.pts, self.frame.time_base = meta["pts_us"], Fraction(1, 1_000_000)
         for packet in self.stream.encode(self.frame):
             self.movie.mux(packet)
+        if timing is not None:
+            timing["encode_end_ns"] = time.monotonic_ns()
         write_line(self.index, meta)
 
     def finish(self, status, code):
