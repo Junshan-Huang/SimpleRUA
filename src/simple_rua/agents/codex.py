@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from dataclasses import replace
 
 from simple_rua import PACKAGE
 from .base import Harness, Launch, Opening
@@ -52,6 +53,25 @@ class Codex(Harness):
     session_env = ("CODEX_HOME",)
     trace_name = "codex.jsonl"
     events = staticmethod(events)
+
+    @staticmethod
+    def submitted(event):
+        item = event.get("item", {})
+        return (event.get("type") == "item.completed" and item.get("type") == "agent_message"
+                and item.get("phase") == "final_answer")
+
+    def instrument(self, launch):
+        from .codex_timing import collector
+        url = self.stack.enter_context(collector(self.out / "trace"))
+        options = ["-c", "otel.log_user_prompt=false"]
+        for option, path in (("exporter", "logs"), ("trace_exporter", "traces")):
+            options.extend(["-c", f'otel.{option}={{otlp-http={{endpoint="{url}/{path}",protocol="json"}}}}'])
+        return replace(launch, argv=[*launch.argv[:2], *options, *launch.argv[2:]])
+
+    @classmethod
+    def model_requests(cls, trace):
+        from .codex_timing import requests
+        return requests(trace)
 
     @classmethod
     def host_events(cls, trace):

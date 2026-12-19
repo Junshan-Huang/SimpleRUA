@@ -58,6 +58,10 @@ class Antigravity(Harness):
         return Launch(argv, env, "read_file" if login else "robot_paths")
 
     @staticmethod
+    def submitted(event):
+        return event.get("event") == "result" and event["result"]["status"] == "SUCCESS"
+
+    @staticmethod
     def events(event):
         if event["event"] == "result":
             if event["result"]["status"] == "SUCCESS":

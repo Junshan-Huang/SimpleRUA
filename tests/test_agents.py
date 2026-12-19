@@ -144,3 +144,51 @@ class NativeAgents(unittest.TestCase):
             self.assertFalse(supports_directory_sync(self.out))
         with patch("os.fsync", side_effect=OSError(5, "I/O error")), self.assertRaises(OSError):
             supports_directory_sync(self.out)
+
+
+class TimingContract(unittest.TestCase):
+    def test_submission_is_adapter_owned(self):
+        from types import SimpleNamespace
+        from simple_rua.runner import collect
+
+        records = dict(codex=dict(type="item.completed", item=dict(type="agent_message", text="ok",
+                                                                  phase="final_answer")),
+                       claude=dict(type="result", subtype="success"),
+                       qwen=dict(type="result", subtype="success"),
+                       agy=dict(event="result", result=dict(status="SUCCESS", response="ok")),
+                       dsh=dict(type="text", text="ok"),
+                       opencode=dict(type="text", part=dict(text="ok")))
+        for name, record in records.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                harness = HARNESSES[name]
+                proc = SimpleNamespace(stdout=[json.dumps(record)], pid=123, wait=lambda: 0)
+                events = []
+                collect(proc, Path(directory), name, lambda event, **_: events.append(event), harness, True)
+                self.assertEqual(events.count("agent.submitted"), int(name in ("codex","claude","qwen","agy")))
+                self.assertEqual(events[-1], "agent.reaped")
+
+    def test_two_responses_with_one_native_id(self):
+        trace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        native = dict(type="assistant", request_id="r1", message=dict(usage=dict(output_tokens=12)))
+        with (trace/"agent.jsonl").open("w") as f:
+            for stamp in (500, 700):
+                print(json.dumps(dict(event=native, mono_ns=stamp)), file=f)
+        row, = HARNESSES["claude"].model_requests(trace)
+        self.assertIsNone(row.start_ns)
+        self.assertEqual(row.points, {"receipt": 500, "usage": 700})
+        self.assertEqual(row.usage, dict(output_tokens=12))
+
+    def test_telemetry_is_optional_and_sanitized(self):
+        from simple_rua.agents.codex_timing import select, requests
+        trace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(list(requests(trace)), [])
+        span = dict(name="try_run_sampling_request", traceId="trace", spanId="1",
+                    attributes=[dict(key="prompt", value=dict(stringValue="private"))],
+                    startTimeUnixNano="1000", endTimeUnixNano="1300")
+        packet = dict(resourceSpans=[dict(scopeSpans=[dict(spans=[span])])])
+        records = list(select(packet))
+        self.assertNotIn("private", json.dumps(records))
+        records.append(dict(signal="text", at=1050))
+        (trace/"codex-timing.jsonl").write_text(json.dumps(dict(mono_ns=801, wall_ns=1600, records=records)))
+        row, = requests(trace)
+        self.assertEqual((row.start_ns, row.points["text"], row.end_ns), (201,251,501))

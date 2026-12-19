@@ -25,3 +25,14 @@ The sandboxed `run` tool applies to agent commands. The native CLI itself is a t
 2. Implement `prepare(opening) -> Launch`. Use `opening.prompt()` for paths or `opening.prompt(attachments=True)` with `opening.images` for attachments. Use `self.robot(opening)` or `self.mcp_config(opening)` to bind only the advertised tools. Register temporary resources on `self.stack`.
 3. Return the command, process environment, image delivery method and optional stdin path. The supervisor records the command and stdin path, starts the CLI in `work/` and saves raw JSONL. Keep credentials out of recorded inputs.
 4. Implement `events(record)` to yield public message or agent error dictionaries. The environment owns motion and score events. Test with and without a goal, verify tool permissions, and check session cleanup. See [offline tests](../tests/test_agents.py).
+
+## Optional timing evidence
+
+The adapter owns all CLI-specific parsing. Environments select detailed host timing with `host_timing=2`. The existing two adapter methods remain sufficient to run an episode. Four hooks can supply additional evidence.
+
+- `instrument(launch)` returns a Launch with per-episode telemetry enabled. Register cleanup on the adapter stack.
+- `submitted(record)` identifies an explicit final submission. Leave it unset when only process exit is reliable.
+- `host_events(trace)` yields native tool receipt intervals. Each tuple contains kind, name, native ID, start and optional end in host monotonic nanoseconds.
+- `model_requests(trace)` yields one ModelRequest per identifiable request. Use a stable ID, optional measured start and end, a dictionary of milestone timestamps in host monotonic nanoseconds, and available native usage counters. Repeated content blocks from the same response share a request. Leave unsupported fields empty.
+
+Codex emits timing spans and usage through a loopback OTLP collector. The collector saves only selected timestamps, identifiers and counts. Claude Code can report usage and output receipt times without a known request start. The recording layer retains these partial observations. Neither adapter supplies a target-time policy. Timed episodes use the same launch, permissions, observations and tool interface as other sessions.

@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from .base import Harness, Launch, Opening, stream_json_events
+from .base import Harness, Launch, ModelRequest, Opening, stream_json_events, stream_json_submitted
 
 
 class Claude(Harness):
@@ -12,6 +12,30 @@ class Claude(Harness):
     efforts = ("low", "medium", "high", "xhigh", "max")
     session_env = ("CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY")
     events = staticmethod(stream_json_events)
+    submitted = staticmethod(stream_json_submitted)
+
+    @classmethod
+    def model_requests(cls, trace):
+        # A response may arrive as several assistant blocks sharing a request ID.
+        # The CLI receipt gives no evidence of when the API request began.
+        records = {}
+        with (trace / cls.trace_name).open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                native = row["event"]
+                if native.get("type") != "assistant" or not native.get("request_id"):
+                    continue
+                key = native["request_id"]
+                stamp = row["mono_ns"]
+                record = records.setdefault(key, ModelRequest(key, points={"receipt": stamp}))
+                usage = native["message"].get("usage") or {}
+                if usage:
+                    record.points["usage"] = stamp
+                    for field in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                  "cache_creation_input_tokens"):
+                        if usage.get(field) is not None:
+                            record.usage[field] = int(usage[field])
+        yield from records.values()
 
     def prepare(self, opening: Opening) -> Launch:
         env = self.environment()

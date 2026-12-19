@@ -59,6 +59,22 @@ class Launch:
     stdin: Path | None = None
 
 
+@dataclass(frozen=True)
+class ModelRequest:
+    """One native request. All known timestamps use the host monotonic clock in ns."""
+    id: str
+    start_ns: int | None = None
+    end_ns: int | None = None
+    points: dict[str, int] = field(default_factory=dict)
+    usage: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self):
+        if not self.id or (self.start_ns is None and not self.points):
+            raise ValueError("Request needs an ID and timing evidence")
+        if self.end_ns is not None and (self.start_ns is None or self.end_ns < self.start_ns):
+            raise ValueError("Invalid request interval")
+
+
 class Harness(ABC):
     name: str
     trace_name = "agent.jsonl"
@@ -113,6 +129,20 @@ class Harness(ABC):
     def events(event):
         """Map a native JSONL record to zero or more timeline updates."""
 
+    @staticmethod
+    def submitted(event):
+        """True only for an explicit final submission. Otherwise use successful process exit."""
+        return False
+
+    def instrument(self, launch: Launch) -> Launch:
+        """Optional per-session timing, independent of the benchmark."""
+        return launch
+
+    @classmethod
+    def model_requests(cls, trace):
+        """Yield ModelRequest records when the native CLI exposes them."""
+        return ()
+
     @classmethod
     def host_events(cls, trace):
         """Optional CLI receipt intervals as (kind, name, id, start_ns, end_ns)."""
@@ -121,6 +151,10 @@ class Harness(ABC):
     @staticmethod
     def shutdown_warning(first, info, code):
         return False
+
+
+def stream_json_submitted(event):
+    return event.get("type") == "result" and event.get("subtype") == "success" and not event.get("is_error")
 
 
 def stream_json_events(event):

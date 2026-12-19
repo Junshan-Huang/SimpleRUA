@@ -1,5 +1,5 @@
 """Native CLI registry and the public adapter contract."""
-from .base import Harness, Launch, Opening
+from .base import Harness, Launch, ModelRequest, Opening
 from .agy import Antigravity
 from .claude import Claude
 from .codex import Codex

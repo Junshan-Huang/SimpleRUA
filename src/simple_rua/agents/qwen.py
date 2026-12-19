@@ -1,12 +1,13 @@
 import os
 
-from .base import Harness, Launch, Opening, stream_json_events
+from .base import Harness, Launch, Opening, stream_json_events, stream_json_submitted
 
 
 class Qwen(Harness):
     name = "qwen"
     session_env = ("DASHSCOPE_API_KEY", "QWEN_BASE_URL")
     events = staticmethod(stream_json_events)
+    submitted = staticmethod(stream_json_submitted)
 
     def prepare(self, opening: Opening) -> Launch:
         env = self.environment()
