@@ -191,4 +191,6 @@ class TimingContract(unittest.TestCase):
         records.append(dict(signal="text", at=1050))
         (trace/"codex-timing.jsonl").write_text(json.dumps(dict(mono_ns=801, wall_ns=1600, records=records)))
         row, = requests(trace)
-        self.assertEqual((row.start_ns, row.points["text"], row.end_ns), (201,251,501))
+        self.assertIsNone(row.start_ns)
+        self.assertIsNone(row.end_ns)
+        self.assertEqual(row.points, dict(sampling_start=201, text=251, sampling_end=501))

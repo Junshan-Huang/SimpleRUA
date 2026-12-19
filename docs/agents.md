@@ -28,11 +28,33 @@ The sandboxed `run` tool applies to agent commands. The native CLI itself is a t
 
 ## Optional timing evidence
 
-The adapter owns all CLI-specific parsing. Environments select detailed host timing with `host_timing=2`. The existing two adapter methods remain sufficient to run an episode. Four hooks can supply additional evidence.
+The adapter owns all CLI-specific parsing. Environments select detailed host timing with `host_timing=2`. The existing two adapter methods remain sufficient to run an episode. Five hooks can supply additional evidence.
 
 - `instrument(launch)` returns a Launch with per-episode telemetry enabled. Register cleanup on the adapter stack.
 - `submitted(record)` identifies an explicit final submission. Leave it unset when only process exit is reliable.
 - `host_events(trace)` yields native tool receipt intervals. Each tuple contains kind, name, native ID, start and optional end in host monotonic nanoseconds.
 - `model_requests(trace)` yields one ModelRequest per identifiable request. Use a stable ID, optional measured start and end, a dictionary of milestone timestamps in host monotonic nanoseconds, and available native usage counters. Repeated content blocks from the same response share a request. Leave unsupported fields empty.
+- `native_usage(trace)` yields token counters from independent completed-turn receipts.
 
-Codex emits timing spans and usage through a loopback OTLP collector. The collector saves only selected timestamps, identifiers and counts. Claude Code can report usage and output receipt times without a known request start. The recording layer retains these partial observations. Neither adapter supplies a target-time policy. Timed episodes use the same launch, permissions, observations and tool interface as other sessions.
+Codex emits timing spans and usage through a loopback OTLP collector. The collector saves only selected timestamps, identifiers, model names and counts. Claude Code can report usage and output receipt times without a known request start. The recording layer retains these partial observations. Neither adapter supplies a target-time policy. Timed episodes use the same launch, permissions, observations and tool interface as other sessions.
+
+### Request telemetry and reconciliation
+
+For detailed runs the supervisor writes private evidence after the episode finishes.
+The clock and score never consume the model counters. A missing count is unknown.
+
+- `trace/model_requests.jsonl` contains IDs, optional model and PID, status, H timestamps in monotonic nanoseconds, milestones and counters. A partial record can have no end. Unlinked usage is evidence only and is excluded from completed totals.
+- `trace/model_usage.json` compares sums for complete requests with the native receipts. `verified` means input and output were available and all comparable totals matched. Inspect `completed_minus_native` for the actual set of compared counters. Other statuses are `unverified` (no comparable receipt), `partial`, `mismatch` and `unavailable`. Timing and delta coverage are reported separately.
+- Reconstruct from saved native evidence with `python -m simple_rua.recording.requests RUN NEW_DIRECTORY`. This writes only to a new directory and exits nonzero unless verified. Use a new directory for each snapshot of a paused episode.
+
+Codex uses the local OTLP/JSON collector in `recording/otlp.py`. Only its adapter interprets
+the allowlisted fields in `codex-timing.jsonl`. The client request interval runs from
+`stream_request` dispatch to the observed response terminal event. The enclosing sampling
+span can include tool execution and is recorded separately. Multiple dispatches are
+distinct attempts. A signal without a span ID is assigned only in an unambiguous window.
+`text` and `arguments` mark the first observed deltas when available. Neither proves the
+time of the first generated token. Never infer it from the span end.
+
+Codex input includes cached input and output includes reasoning. Never add the
+breakdowns or the native receipt to the request totals. Receipt-only evidence from other
+adapters, including initial Claude stream usage, does not count as completed usage.

@@ -67,8 +67,12 @@ class ModelRequest:
     end_ns: int | None = None
     points: dict[str, int] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
+    model: str | None = None
+    status: str = "partial"
 
     def __post_init__(self):
+        if any(type(n) is not int or n < 0 for n in self.usage.values()):
+            raise ValueError("Expected nonnegative integer token counts")
         if not self.id or (self.start_ns is None and not self.points):
             raise ValueError("Request needs an ID and timing evidence")
         if self.end_ns is not None and (self.start_ns is None or self.end_ns < self.start_ns):
@@ -141,6 +145,11 @@ class Harness(ABC):
     @classmethod
     def model_requests(cls, trace):
         """Yield ModelRequest records when the native CLI exposes them."""
+        return ()
+
+    @classmethod
+    def native_usage(cls, trace):
+        """Independent completed-turn counters, when the provider exposes them."""
         return ()
 
     @classmethod

@@ -9,7 +9,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from . import PACKAGE
 from .agents import HARNESSES, Opening
 from .environment import Environment, Event
 from .recording.capture import Recorder, write_line
+from .recording.requests import export_requests
 from .tools import sandbox
 from .tools.bridge import Bridge
 
@@ -190,10 +190,6 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                     proc.stdout.close()
             else:
                 code = None
-        if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
-            with (trace/"model_requests.jsonl").open("x") as records:
-                for request in harness.model_requests(trace):
-                    write_line(records, dict(pid=proc.pid, **asdict(request)))
         if signals:
             status = "interrupted"
             log("interrupt", source="runner", signal=signals[0])
@@ -201,7 +197,10 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
             status = "agent_error"
         log("agent.exit", source=agent, code=code, status=status)
         (trace / "exit.json").write_text(json.dumps(dict(wall_ns=time.time_ns(), code=code, status=status)))
-        return recorder.finish(status, code)
+        result = recorder.finish(status, code)
+        if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
+            export_requests(harness, trace, trace, proc.pid)
+        return result
 
 
 def run_episode(env: Environment, *, output=Path("output"), agent="scripted", policy=None,

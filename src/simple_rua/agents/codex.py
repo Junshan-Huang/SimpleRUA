@@ -61,8 +61,9 @@ class Codex(Harness):
                 and item.get("phase") == "final_answer")
 
     def instrument(self, launch):
-        from .codex_timing import collector
-        url = self.stack.enter_context(collector(self.out / "trace"))
+        from simple_rua.recording.otlp import collector
+        from .codex_timing import select
+        url = self.stack.enter_context(collector(self.out / "trace/codex-timing.jsonl", select))
         options = ["-c", "otel.log_user_prompt=false"]
         for option, path in (("exporter", "logs"), ("trace_exporter", "traces")):
             options.extend(["-c", f'otel.{option}={{otlp-http={{endpoint="{url}/{path}",protocol="json"}}}}'])
@@ -72,6 +73,16 @@ class Codex(Harness):
     def model_requests(cls, trace):
         from .codex_timing import requests
         return requests(trace)
+
+    @classmethod
+    def native_usage(cls, trace):
+        from .codex_timing import COUNTS
+        if (trace / cls.trace_name).exists():
+            with (trace / cls.trace_name).open() as stream:
+                for line in stream:
+                    event = json.loads(line)["event"]
+                    if event["type"] == "turn.completed" and event.get("usage"):
+                        yield {k: event["usage"][k] for k in COUNTS.values() if k in event["usage"]}
 
     @classmethod
     def host_events(cls, trace):

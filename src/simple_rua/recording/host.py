@@ -230,9 +230,13 @@ def write_host_events(run, path=None, *, extra=None, finish=None):
                 for row in lines(model_path):
                     span = partial(emit, native_id=row["id"], pid=row.get("pid"))
                     if row["start_ns"] is not None:
-                        span("model.request", row["start_ns"], row["end_ns"])
-                    for key, stamp in row["points"].items():
-                        span("model."+key, stamp, stamp)
+                        span("model.request", row["start_ns"], row["end_ns"], outcome=row.get("status"))
+                    points = row["points"]
+                    if "sampling_start" in points and "sampling_end" in points:
+                        span("model.sampling", points["sampling_start"], points["sampling_end"])
+                    for key, stamp in points.items():
+                        if key not in ("sampling_start", "sampling_end"):
+                            span("model."+key, stamp, stamp)
             flush()
             previous = 0
             for i, frame in enumerate(lines(frames)):
