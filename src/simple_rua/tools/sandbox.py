@@ -33,8 +33,21 @@ PROPERTIES = (
 )
 
 
+def _ruleset(abi):
+    if abi < 4:
+        raise RuntimeError(f"Landlock ABI 4+ required, found {abi}")
+    # Handle all filesystem rights through TRUNCATE (ABI 4) or IOCTL_DEV (ABI 5).
+    all_fs = (1 << (16 if abi >= 5 else 15)) - 1
+    attrs = struct.pack("=QQ", all_fs, 0)
+    if abi >= 6:
+        attrs += struct.pack("=Q", 3)  # Scope abstract Unix sockets and signals.
+    # No character/block devices, named sockets or device ioctls.
+    writable = all_fs & ~((1 << 6) | (1 << 9) | (1 << 11) | (1 << 15))
+    return attrs, writable
+
+
 def _restrict(work, obs):
-    # Linux x86-64 syscall numbers, with Landlock ABI 6 signal and IPC scopes.
+    # Linux x86-64 syscall numbers.
     if os.uname().machine != "x86_64":
         raise RuntimeError("This sandbox requires Linux x86-64")
     libc = ctypes.CDLL(None, use_errno=True)
@@ -50,14 +63,8 @@ def _restrict(work, obs):
     if (libc.prctl(pr_get_no_new_privs, 0, 0, 0, 0) != 1 or
             libc.prctl(pr_get_seccomp, 0, 0, 0, 0) != 2):
         raise RuntimeError("Missing no_new_privs or seccomp filter")
-    if syscall(444, 0, 0, 1) < 6:
-        raise RuntimeError("Landlock ABI 6+ required")
-    # Handle all file rights through IOCTL_DEV. Only work permits mutations.
-    all_fs = (1 << 16) - 1
+    attrs, writable = _ruleset(syscall(444, 0, 0, 1))
     execute, write, read, listing = 1, 2, 4, 8
-    # No character/block devices, named sockets or device ioctls.
-    writable = all_fs & ~((1 << 6) | (1 << 9) | (1 << 11) | (1 << 15))
-    attrs = struct.pack("=QQQ", all_fs, 0, 3)
     rules = syscall(444, attrs, len(attrs), 0)
     for path, rights in (
         (work, writable), (obs, read | listing),
@@ -76,6 +83,7 @@ def _restrict(work, obs):
     os.close(rules)
     # Run these checks inside the single-threaded helper, before any agent code.
     for operation in (lambda: os.listdir(work.parent), lambda: open(__file__, "rb"),
+                      lambda: open("/dev/zero", "rb"), lambda: os.kill(os.getpid(), 0),
                       lambda: tempfile.TemporaryFile(dir=obs), socket.socket,
                       lambda: socket.socket(socket.AF_UNIX)):
         try:

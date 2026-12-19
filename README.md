@@ -234,7 +234,7 @@ With the simulator installed and Codex signed in, run the vanity table demo show
 simple-rua run --env organize_it --task oi_0777 --agent codex
 ```
 
-Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell needs Linux x86-64, a systemd user session and Landlock ABI 6 or newer.
+Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell needs Linux x86-64, a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the shell on your host, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
 
 | Agent | Setup | Opening images |
 |---|---|---|

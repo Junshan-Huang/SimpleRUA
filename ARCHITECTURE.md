@@ -105,13 +105,15 @@ rollouts/<UTC时间>-<随机后缀>/
 | 本轮 trace、私有文件、其他 run、宿主家目录、模拟器和任务源码、数据集 | 不能读取内容、枚举目录或编辑文件 |
 | 系统运行时 | 只读及执行 `/usr/bin` 和 `/usr/lib`，可读动态库缓存，允许使用 `/dev/null` |
 
-权限分三处实施，详见 `/home/hjs/Projects/image_goal_agentic/sandbox.py`。
+权限分三处实施，详见 [sandbox.py](src/simple_rua/tools/sandbox.py)。
 
 1. 关闭 Codex 原生的 Shell、看图、应用、插件、搜索和多 Agent 工具。由可信的 Panda 服务暴露 `run(cmd)` 与 `view_image(path)`。现有机械臂工具继续走 MCP。工作区不能修改启动参数、服务进程、观测原图或宿主日志。
 2. 通过用户级 systemd 为每次 `run` 建立独立的临时服务。Linux Landlock 路径规则限制普通文件的内容访问和目录枚举，seccomp 系统调用白名单限制联网、宿主 IPC 及 chmod、utime 等路径元数据修改。限制由子进程继承。每条命令 30 秒、1 GiB 内存、32 个任务、单文件 64 MiB，返回至多 64 KiB 合并输出。服务结束时回收后台进程。启动前验证真实命令能写 work 和读 obs，每次执行用户命令前检查关键拒绝规则。隔离失败时直接报错，绝不切回宿主 Shell。参见 [Landlock 权限范围](https://docs.kernel.org/userspace-api/landlock.html) 和 [systemd 系统调用过滤](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)。
 3. `view_image` 只接受 work 相对路径或本轮 work、obs 下的绝对路径。逐级使用目录文件描述符和 `O_NOFOLLOW` 打开，拒绝 `..`、符号链接、多重硬链接和特殊文件。仅接受不超过 16 MiB 的 PNG，直接返回图像内容。
 
-**适用边界。** 当前执行器依赖本机 Linux x86-64、Landlock ABI ≥ 6、用户 systemd 和系统 Python 3。保持 Ubuntu AppArmor 设置不变。Landlock 不隐藏文件系统命名空间，已知外部路径的存在性、大小等部分 stat 元数据仍可能可见。为防止改写工作区外的元数据，chmod、显式更新时间等操作在 work 中同样受限。内容编辑可使用重定向和 Python 文件 API。限制单个文件大小不等于工作区总容量配额。
+**适用边界。** 当前执行器依赖本机 Linux x86-64、Landlock ABI ≥ 4、用户 systemd 和系统 Python 3。保持 Ubuntu AppArmor 设置不变。所有支持的版本都使用路径规则和 seccomp 白名单。ABI 4 缺少设备 ioctl 过滤，设备路径只开放 `/dev/null`。ABI 5 起额外限制新打开设备的 ioctl，ABI 6 起再限制跨域信号和抽象 Unix 套接字连接。内核查询或规则安装失败时直接退出。
+
+Landlock 不隐藏文件系统命名空间，已知外部路径的存在性、大小等部分 stat 元数据仍可能可见。为防止改写工作区外的元数据，chmod、显式更新时间等操作在 work 中同样受限。内容编辑可使用重定向和 Python 文件 API。限制单个文件大小不等于工作区总容量配额。
 
 只安装一套仿真依赖，每轮新建空工作区。后续接入短命令 CLI 时，由可信端为调用预先建立仅限本轮的通信通道，禁止给不可信 Shell 放开任意 Unix socket 连接权限。只有 runner 能结束整轮、切换任务或评分。
 
