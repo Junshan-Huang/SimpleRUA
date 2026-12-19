@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 
-from .bridge import request
+from .bridge import request as dispatch
 
 
 class Move(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
@@ -23,6 +23,9 @@ class Grip(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
 
 def create_server(root, tools):
     server = FastMCP("robot", log_level="WARNING")
+
+    def request(root, tool, **args):
+        return dispatch(root, tool, _rpc=server.get_context().request_id, **args)
 
     def image(reply):
         return Image(path=root / reply["image"])

@@ -5,12 +5,15 @@ conventions, public state, pixels and execute() responses reach the agent.
 """
 import time
 from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Event as StopEvent
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from numpy import ndarray
+
+bridge_call = ContextVar("bridge_call", default=None)  # Private, never part of tool arguments.
 
 MOTIONS = ("move_j", "move_l", "move_xyzyaw", "gripper")
 
@@ -73,6 +76,8 @@ class Frame:
     mono_ns: int = field(default_factory=time.monotonic_ns)
     gripper_gap_m: float | None = None  # Optional replay measurement, independent of state keys
     host: dict | None = None          # Private monotonic timestamps, never part of state
+    target_ns: int | None = None     # Optional independent presentation and scoring clock
+    terminal: bool = False
 
 
 @dataclass(frozen=True)

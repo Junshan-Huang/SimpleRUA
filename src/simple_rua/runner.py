@@ -9,6 +9,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -47,6 +48,8 @@ def collect(proc, trace, agent, log, harness=None, host_timing=False):
             if harness is None:
                 log("message", source=agent, text=event["text"], **stamp)
                 continue
+            if host_timing and harness.submitted(event):
+                log("agent.submitted", source=agent, **stamp)
             for update in harness.events(event):
                 if update["event"] not in ("message", "agent.error"):
                     raise ValueError(f"Unexpected harness event {update['event']!r}")
@@ -98,7 +101,7 @@ def termination(stop):
             signal.signal(signum, handler)
 
 
-def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
+def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, driver=None):
     spec, trace = env.spec, out / "trace"
     stop, lock = threading.Event(), threading.Lock()
     proc = None
@@ -106,6 +109,8 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
 
     def log(event, *, source="tools", wall_ns=None, mono_ns=None, **fields):
         with lock:
+            if driver:
+                fields["target_ns"] = driver.timestamp(event, mono_ns or time.monotonic_ns())
             write_line(events, dict(event=event, source=source, wall_ns=wall_ns or time.time_ns(),
                                     mono_ns=mono_ns or time.monotonic_ns(), **fields))
         if source == "tools" and event == "tool.begin":
@@ -115,7 +120,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
 
     if harness is not None and harness.name != agent:
         raise ValueError("Harness does not match the requested agent")
-    bridge = Bridge(out, env, log, shell=harness is not None)
+    bridge = Bridge(out, driver or env, log, shell=harness is not None, driver=driver)
     if agent == "scripted":
         policy = policy or spec.policy
         if not policy:
@@ -131,9 +136,10 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
                       goal=spec.goal is not None, metadata=spec.metadata)
     with (trace / "session.jsonl").open("x") as events, (trace / "stderr.log").open("x") as err, \
             Recorder(out, spec) as recorder, ThreadPoolExecutor(1) as pool, termination(stop) as signals, \
-            bridge.serve():
+            bridge.serve() as server:
         try:
-            for sample in env.stream(stop):
+            stream = driver.stream(stop, server, recorder, bridge) if driver else env.stream(stop)
+            for sample in stream:
                 if isinstance(sample, Event):
                     log(sample.kind, tick=sample.tick, source="environment", mono_ns=sample.mono_ns,
                         wall_ns=sample.wall_ns, data=sample.data)
@@ -147,6 +153,8 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
                         opening = Opening(invocation["instruction"], invocation["robot"], tuple(invocation["tools"]),
                                           initial, "../obs/goal.png" if invocation["goal"] else None)
                         launch = harness.prepare(opening)
+                        if spec.metadata.get("host_timing", 0) >= 2:
+                            launch = harness.instrument(launch)
                         cmd, proc_env = launch.argv, launch.env
                         invocation["image_delivery"] = launch.image_delivery
                         if launch.stdin is not None:
@@ -168,6 +176,8 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
                     future = pool.submit(collect, proc, trace, agent, log, harness,
                                          spec.metadata.get("host_timing", False))
                     future.add_done_callback(lambda _: stop.set())
+            if driver and driver.timed_out:
+                status = "environment_terminated"
             if not stop.is_set():
                 raise RuntimeError("Environment stream ended without termination or agent exit")
         finally:
@@ -180,6 +190,10 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None):
                     proc.stdout.close()
             else:
                 code = None
+        if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
+            with (trace/"model_requests.jsonl").open("x") as records:
+                for request in harness.model_requests(trace):
+                    write_line(records, dict(pid=proc.pid, **asdict(request)))
         if signals:
             status = "interrupted"
             log("interrupt", source="runner", signal=signals[0])

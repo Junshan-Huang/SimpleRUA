@@ -5,7 +5,7 @@ import time
 import numpy as np
 import sapien
 
-from simple_rua.environment import Event, Frame, TaskSpec
+from simple_rua.environment import Event, Frame, TaskSpec, bridge_call
 
 from . import physics
 from .motion import MAX_ABS_X, MAX_ABS_Y, MAX_Z, MIN_Z, TOPDOWN_DEG
@@ -87,7 +87,7 @@ class Panda:
         self.execute("validate_actions", {"actions": actions})
 
     def execute(self, tool, arguments):
-        self.commands.send((tool, arguments))
+        self.commands.send((tool, arguments, bridge_call.get(), time.monotonic_ns()))
         if not self.commands.poll(90):
             raise TimeoutError(f"Physics did not finish {tool} in 90 s")
         result = self.commands.recv()

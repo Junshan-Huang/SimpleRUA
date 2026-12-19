@@ -52,11 +52,15 @@ class Recorder(ExitStack):
     def append(self, sample, publish):
         if self.origin is None:
             self.origin = sample.mono_ns
-        pts = (sample.mono_ns - self.origin - sample.paused_ns + 500) // 1000
+        task_ns = sample.target_ns
+        if task_ns is None:
+            task_ns = sample.mono_ns - self.origin - sample.paused_ns
+        pts = (task_ns + 500) // 1000
         if self.count == 0:
             if sample.rgb is None or pts != 0:
                 raise ValueError("The first frame must contain RGB at task time zero")
-        elif pts <= self.pts or sample.tick <= self.current["tick"]:
+        elif pts <= self.pts or sample.tick < self.current["tick"] or (
+                sample.tick == self.current["tick"] and not sample.terminal):
             raise ValueError(f"Non-increasing video PTS or tick at frame {self.count}")
         self.pts = pts
         if sample.rgb is not None:
@@ -67,7 +71,7 @@ class Recorder(ExitStack):
         # Callers see pixels and the matching public state before any video work.
         timing = sample.host
         if timing is not None:
-            timing.update(pid=os.getpid(), publish_start_ns=time.monotonic_ns())
+            timing.update(frame=self.count, pid=os.getpid(), publish_start_ns=time.monotonic_ns())
         publish(sample)
         published_ns = time.monotonic_ns()
         self.current = dict(task=self.spec.task_id, tick=sample.tick, wall_ns=sample.wall_ns,
@@ -82,6 +86,8 @@ class Recorder(ExitStack):
         meta = dict(frame=self.count, pts_us=pts, published_ns=published_ns, source_frame=self.source,
                     rendered=sample.rgb is not None, tick=sample.tick, wall_ns=sample.wall_ns,
                     mono_ns=sample.mono_ns, paused_ns=sample.paused_ns)
+        if sample.target_ns is not None:
+            meta.update(target_ns=sample.target_ns, terminal=sample.terminal)
         if timing is not None:
             meta["host"] = timing
             timing["report_end_ns"] = time.monotonic_ns()

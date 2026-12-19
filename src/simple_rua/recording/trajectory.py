@@ -23,14 +23,15 @@ def _records(run):
                 origin = frame["mono_ns"]
             if frame["rendered"]:
                 source = i
-            task_ns = frame["mono_ns"] - origin - frame["paused_ns"]
+            task_ns = frame.get("target_ns", frame["mono_ns"] - origin - frame["paused_ns"])
             if (frame["frame"] != i or source < 0 or frame["source_frame"] != source or
                     frame["tick"] != report["tick"] or
                     frame["wall_ns"] != report["wall_ns"] or report["task"] != result["task"] or
                     frame["pts_us"] != (task_ns + 500) // 1000 or
                     frame["pts_us"] / 1e6 != report["task_s"] or
                     frame["paused_ns"] / 1e9 != report["paused_s"] or
-                    (last and last["tick"] >= report["tick"])):
+                    (last and (last["tick"] > report["tick"] or
+                               last["tick"] == report["tick"] and not frame.get("terminal")))):
                 raise ValueError(f"Video and evaluation disagree at frame {i}")
             yield dict(frame=i, source_frame=frame["source_frame"], task_ns=task_ns,
                        paused_ns=frame["paused_ns"], metrics=report["metrics"] or None,

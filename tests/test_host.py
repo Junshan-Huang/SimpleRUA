@@ -81,3 +81,24 @@ class HostIndex(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Negative"):
             write_host_events(self.run)
         self.assertFalse((self.trace / "host_events.parquet").exists())
+
+
+@unittest.skipUnless(find_spec("pyarrow"), "install simple-rua[trajectory]")
+class ExternalAdapter(unittest.TestCase):
+    def test_unknown_provider_needs_no_native_module(self):
+        from dataclasses import asdict
+        from simple_rua.agents import ModelRequest
+        run = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        trace = run/"trace"
+        trace.mkdir()
+        (run/"video").mkdir()
+        (run/"video/frames.jsonl").write_text(json.dumps(
+            dict(frame=0, tick=0, wall_ns=700, mono_ns=100, published_ns=108)))
+        (trace/"invocation.json").write_text(json.dumps(dict(agent="new-agent", metadata={})))
+        (trace/"session.jsonl").write_text(json.dumps(
+            dict(event="agent.submitted", source="new-agent", mono_ns=171)))
+        row = ModelRequest("remote", points={"receipt": 167})
+        (trace/"model_requests.jsonl").write_text(json.dumps(asdict(row)))
+        events, _ = query_host(write_host_events(run), 66, 75)
+        self.assertEqual([(r["kind"],r["start_ns"]) for r in events],
+                         [("model.receipt",67),("agent.submitted",71)])

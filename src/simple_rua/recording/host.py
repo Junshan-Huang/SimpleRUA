@@ -13,15 +13,39 @@ def lines(path):
             yield json.loads(line)
 
 
+def session(trace):
+    """Read common events. Upgrade old traces through the registered adapter only."""
+    rows = list(lines(trace / "session.jsonl"))
+    inv = json.loads((trace / "invocation.json").read_text())
+    if inv["metadata"].get("host_timing", 0) < 2 and not any(r["event"] == "agent.submitted" for r in rows):
+        adapter = HARNESSES.get(inv["agent"])
+        if adapter and (trace / adapter.trace_name).exists():
+            for row in lines(trace / adapter.trace_name):
+                if adapter.submitted(row["event"]):
+                    rows.append(dict(event="agent.submitted", source=inv["agent"], mono_ns=row["mono_ns"]))
+    return sorted(rows, key=lambda r: r["mono_ns"])
+
+
 def session_events(trace, emit):
     """The robot bridge serializes tool calls. Batch actions share a call ID."""
     active = {}
     call = None
-    for event in sorted(lines(trace / "session.jsonl"), key=lambda e: e["mono_ns"]):
+    for event in session(trace):
         kind, t = event["event"], event["mono_ns"]
         data = event.get("data", {})
         step, tick = data.get("step"), event.get("tick")
-        if kind == "agent.start":
+        if kind.startswith("motion.") and "call" in data:
+            if call is not None and call != data["call"]:
+                raise ValueError("Physics and bridge disagree on call ID")
+            call = data["call"]
+        if kind.startswith("target."):
+            emit(kind, t, t, tick=tick, call=data.get("call"), step=step,
+                 name=f'{data["end_ns"]/1e9:.4f} s', native_id=str(data["seq"]))
+        elif kind == "command.return":
+            emit("command.send", data["sent_ns"], data["received_ns"], name=data["tool"], call=data["call"])
+            emit("command", data["received_ns"], t, name=data["tool"], call=data["call"], tick=tick,
+                 outcome="error" if data["failed"] else "ok")
+        elif kind == "agent.start":
             active["agent"] = emit("agent.session", t, None, name=event["source"])
         elif kind == "agent.spawned":
             active["agent"]["pid"] = event["pid"]
@@ -38,7 +62,11 @@ def session_events(trace, emit):
             if call is not None:
                 raise ValueError("Concurrent bridge calls require explicit motion IDs")
             call = event["id"]
-            active[call] = emit("tool", t, None, name=event["tool"], call=call)
+            rpc = None
+            if "rpc_id" in event:
+                rpc = f'{event["client_pid"]}/{event["rpc_id"]}'
+                emit("mcp.send", event["sent_ns"], t, call=call, native_id=rpc, pid=event["client_pid"])
+            active[call] = emit("tool", t, None, name=event["tool"], call=call, native_id=rpc)
         elif kind == "tool.end":
             key = event["id"]
             if key != call:
@@ -63,9 +91,18 @@ def session_events(trace, emit):
         elif kind == "motion.waypoint":
             emit("waypoint", t, t, name=str(data["index"]), call=call, tick=tick, step=step)
         elif kind == "observation":
-            obs = partial(emit, call=event["id"], name=event["image"], tick=event["sampled_tick"])
+            obs = partial(emit, call=event["id"], name=event["image"], tick=event["sampled_tick"],
+                          step=event.get("step"), frame=event.get("frame"))
             obs("camera.wait", event["requested_ns"], event["copied_ns"])
-            obs("camera.png", event["copied_ns"], t)
+            if event.get("checked_tick", event["sampled_tick"]) != event["sampled_tick"]:
+                emit("camera.checked", event["checked_ns"], event["checked_ns"],
+                     call=event["id"], tick=event["checked_tick"], pid=None)
+            if "write_start_ns" in event:
+                obs("camera.compress", event["copied_ns"], event["write_start_ns"])
+                obs("camera.write", event["write_start_ns"], event["write_end_ns"])
+                obs("camera.ready", event["write_end_ns"], event["write_end_ns"])
+            else:
+                obs("camera.png", event["copied_ns"], t)
         elif kind == "camera.pause":
             active["pause"] = emit("camera.pause", t, None, tick=tick)
         elif kind in ("camera.resume", "camera.stop", "camera.timeout"):
@@ -89,6 +126,20 @@ def frame_events(frame, previous_tick, emit):
                    host["encode_start_ns"], host["encode_end_ns"]])
     if stamps != sorted(stamps):
         raise ValueError(f"Reversed pipeline timestamps at frame {frame['frame']}")
+    if "cycles" in host:
+        expected = tick-previous_tick+int(frame["frame"] > 0)
+        if len(host["cycles"]) != expected:
+            raise ValueError(f"Missing scheduling cycle at frame {frame['frame']}")
+        for i, (a, due, awake, locked) in enumerate(host["cycles"], previous_tick+1):
+            if not a <= awake <= locked <= start:
+                raise ValueError("Invalid clock cycle")
+            cycle = partial(emit, tick=min(i,tick), frame=frame["frame"] if i>tick else None,
+                            pid=host["physics_pid"])
+            if a < due:
+                cycle("clock.sleep", a, min(due, awake))
+            if awake > max(a, due):
+                cycle("clock.wake", max(a, due), awake)
+            cycle("clock.lock", awake, locked)
     for i, (a, b) in zip(range(previous_tick+1, tick+1), host["advances"], strict=True):
         if b > start:
             raise ValueError(f"Physics tick {i} follows its own sample")
@@ -99,7 +150,15 @@ def frame_events(frame, previous_tick, emit):
     main("transport", host["measured_ns"], host["received_ns"])
     if frame["rendered"]:
         main("render", host["render_start_ns"], host["render_end_ns"])
-    main("evaluate", host["evaluate_start_ns"], host["evaluate_end_ns"])
+    if "pose_write_ns" in host:
+        parts = [host[k] for k in ("evaluate_start_ns", "score_end_ns", "pose_write_ns",
+                                   "pose_end_ns", "evaluate_end_ns")]
+        if parts != sorted(parts):
+            raise ValueError("Invalid score/write ordering")
+        for kind, a, b in zip(("score","pose.pack","pose.write","score.return"), parts[:-1], parts[1:], strict=True):
+            main(kind, a, b)
+    else:
+        main("evaluate", host["evaluate_start_ns"], host["evaluate_end_ns"])
     main("publish", host["publish_start_ns"], frame["published_ns"],
          name="new" if frame["rendered"] else "reuse")
     main("report", frame["published_ns"], host["report_end_ns"])
@@ -139,7 +198,7 @@ def write_host_events(run, path=None, *, extra=None, finish=None):
 
     def emit(kind, start, end, **links):
         item = dict(id=total+len(batch), kind=kind, start=start, end=end, **links)
-        if kind in ("motion", "plan", "retreat", "waypoint", "camera.pause"):
+        if kind in ("motion", "plan", "retreat", "waypoint", "camera.pause", "command"):
             item.setdefault("pid", host.get("physics_pid"))
         elif kind != "agent.session":
             item.setdefault("pid", host.get("pid"))
@@ -166,10 +225,19 @@ def write_host_events(run, path=None, *, extra=None, finish=None):
             if adapter and (trace / adapter.trace_name).exists():
                 for kind, name, key, a, b in adapter.host_events(trace):
                     emit(kind, a, b, name=name, native_id=key)
+            model_path = trace / "model_requests.jsonl"
+            if model_path.is_file():
+                for row in lines(model_path):
+                    span = partial(emit, native_id=row["id"], pid=row.get("pid"))
+                    if row["start_ns"] is not None:
+                        span("model.request", row["start_ns"], row["end_ns"])
+                    for key, stamp in row["points"].items():
+                        span("model."+key, stamp, stamp)
             flush()
             previous = 0
             for i, frame in enumerate(lines(frames)):
-                if frame["frame"] != i or (i and frame["tick"] <= previous):
+                if frame["frame"] != i or (i and (frame["tick"] < previous or
+                        frame["tick"] == previous and not frame.get("terminal"))):
                     raise ValueError(f"Host timeline mismatch at frame {i}")
                 if inv["metadata"].get("host_timing") and not frame.get("host"):
                     raise ValueError(f"Missing host timings at frame {i}")

@@ -155,14 +155,15 @@ def legacy(trace, dest, events, task_ns):
 
 def session(trace, dest, events, task_ns):
     calls, notes, by_id = [], [], {}
+    submissions = {e["mono_ns"] for e in events if e["event"] == "agent.submitted"}
     views = [dict(ms=0, label="Start", file="start.png")]
     for event in events:
-        ms = round(task_ns(event["mono_ns"]) / 1e6)
+        ms = round(event.get("target_ns", task_ns(event["mono_ns"])) / 1e6)
         kind = event["event"]
         if event.get("source") == "environment" and kind != "motion.begin":
             continue
         if kind == "message":
-            notes.append(dict(ms=ms, text=event["text"], final=event.get("phase") == "final_answer"))
+            notes.append(dict(ms=ms, text=event["text"], final=event["mono_ns"] in submissions))
         elif kind == "tool.begin":
             name, args = event["tool"], event["arguments"]
             call = dict(ms=ms, name=name, detail=describe(name, args))
@@ -202,15 +203,13 @@ def session(trace, dest, events, task_ns):
 def evaluations(trace, samples):
     """Keep changes exactly where the environment published them."""
     timeline, previous = [], None
-    by_tick = {s["tick"]: s for s in samples}
     archive = trace / "trajectory.parquet"
     if archive.is_file():
         reports = (report for _, report in read_trajectory(archive, reports_only=True))
     else:
         reports = rows(trace / "metrics.jsonl")
-    for report in reports:
-        sample = by_tick.get(report["tick"])
-        if (not sample or report["wall_ns"] != sample["wall_ns"] or
+    for report, sample in zip(reports, samples, strict=True):
+        if (sample["tick"] != report["tick"] or report["wall_ns"] != sample["wall_ns"] or
                 round(report["task_s"] * 1e6) != sample["pts_us"]):
             raise ValueError(f"Evaluation disagrees with camera at tick {report['tick']}")
         payload = {k: report[k] for k in ("success", "metrics", "terminated", "reason")}
@@ -231,7 +230,7 @@ def prepare(run, dest):
     events.sort(key=lambda e: e["mono_ns"])
     task_ns, pauses = task_clock(events, zero)
     for sample in samples:
-        if (task_ns(sample["mono_ns"]) + 500) // 1000 != sample["pts_us"]:
+        if (sample.get("target_ns", task_ns(sample["mono_ns"])) + 500) // 1000 != sample["pts_us"]:
             raise ValueError(f"Task clock disagrees with video at frame {sample['frame']}")
     if modern:
         manifest = json.loads((trace / "invocation.json").read_text())
@@ -252,7 +251,7 @@ def prepare(run, dest):
     events.sort(key=lambda e: e["mono_ns"])
     for seq, e in enumerate(events):
         e.setdefault("source", "panda")
-        ms = round(task_ns(e["mono_ns"]) / 1e6)
+        ms = round(e.get("target_ns", task_ns(e["mono_ns"])) / 1e6)
         e.update(t_ms=ms, seq=seq)
         if e["source"] == "environment":
             # Version 2 stored these fields directly on the event.
@@ -323,7 +322,7 @@ def prepare(run, dest):
     if result.is_file():
         data["result"] = json.loads(result.read_text())
     if "published_ns" in samples[0]:
-        by_tick = {s["tick"]: s for s in samples}
+        by_tick = {s["tick"]: s for s in samples if not s.get("terminal")}
         observations = [e for e in events if e["event"] == "observation" and e["source"] != "environment"]
         for e in observations:
             sample = by_tick.get(e["sampled_tick"])

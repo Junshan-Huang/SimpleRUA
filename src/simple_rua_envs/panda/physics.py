@@ -39,10 +39,13 @@ class Physics:
         self.job = None
         self.lock = threading.Condition()
         self.pending = deque()
-        self.host_steps = None
+        self.host_steps = self.cycles = None
+        self.call = None
         self.output, self.published, self.stop = output, published, stop
 
     def mark(self, event, **data):
+        if self.call is not None and event.startswith("motion."):
+            data["call"] = self.call
         row = Event(event, self.tick, data)
         self.output.send(row)
         return row.mono_ns
@@ -130,11 +133,15 @@ class Physics:
             v += mass[:7, :7] @ a / ARM_DAMPING
         return velocity
 
-    def drive(self, tool, args):
+    def planning_state(self):
         with self.lock:
             if self.job is not None:
                 raise RuntimeError("Motion already in progress")
-            current, pose, base = self.arm.qpos.copy(), self.tcp.entity_pose, self.arm.pose
+            return self.tick, self.arm.qpos.copy(), self.tcp.entity_pose, self.arm.pose
+
+    def submit(self, tool, args, *, snapshot=None):
+        """Use the planning snapshot, then install the motion on the current tick."""
+        plan_tick, current, pose, base = self.planning_state() if snapshot is None else snapshot
         begin = time.monotonic_ns()
         points, path, ends = self.plan(tool, args, current, pose, base)
         if tool == "gripper":
@@ -157,9 +164,14 @@ class Physics:
             self.job = req = dict(start=self.tick, path=path, velocity=velocity, ends=ends,
                                   index=0, joints=joints, tool=tool)
             self.mark("motion.begin", step=self.step, tool=tool, points=points, end_offsets=ends,
-                      plan_ms=round(plan_ms, 4), plan_start_ns=begin, plan_end_ns=planned)
+                      plan_ms=round(plan_ms, 4), plan_tick=plan_tick, plan_start_ns=begin, plan_end_ns=planned)
+            return req
+
+    def drive(self, tool, args):
+        req = self.submit(tool, args)
+        with self.lock:
             self.lock.wait_for(lambda: "result" in req or self.stop.is_set(),
-                               timeout=30 + len(path) / PHYSICS_HZ)
+                               timeout=30 + len(req["path"]) / PHYSICS_HZ)
             if "result" not in req:
                 raise TimeoutError(f"Physics clock stopped during motion {self.step} at tick {self.tick}")
             return req["result"]
@@ -170,7 +182,8 @@ class Physics:
             while not self.stop.is_set():
                 if not connection.poll(.1):
                     continue
-                tool, args = connection.recv()
+                tool, args, self.call, sent = connection.recv()
+                received = time.monotonic_ns()
                 try:
                     if tool == "get_robot_state":
                         with self.lock:
@@ -182,9 +195,13 @@ class Physics:
                     else:
                         result = self.drive(tool, args)
                 except (ValueError, RuntimeError, TimeoutError) as error:
-                    connection.send(error)
-                else:
-                    connection.send(result)
+                    result = error
+                if self.cycles is not None and self.call is not None:
+                    with self.lock:
+                        self.mark("command.return", call=self.call, tool=tool, sent_ns=sent,
+                                  received_ns=received, failed=isinstance(result, Exception))
+                self.call = None
+                connection.send(result)
         finally:
             self.stop.set()
 
@@ -238,18 +255,23 @@ class Physics:
         self.job = None
         self.lock.notify_all()
 
+    def snapshot(self):
+        return dict(tick=self.tick, q=self.arm.qpos.tolist(), state=self.measure(),
+                    step=self.step, moving=self.job is not None,
+                    poses={k: obj.entity.pose.p.tolist() + obj.entity.pose.q.tolist()
+                           for k, obj in self.env.objects.items()})
+
     def sample(self, paused_ns):
         now = time.monotonic_ns()
-        state = self.measure()
-        sample = dict(wall_ns=time.time_ns(), mono_ns=now, tick=self.tick,
-                      paused_ns=paused_ns, q=self.arm.qpos.tolist(), state=state,
-                      step=self.step, moving=self.job is not None,
-                      poses={k: obj.entity.pose.p.tolist() + obj.entity.pose.q.tolist()
-                             for k, obj in self.env.objects.items()})
+        sample = self.snapshot()
+        sample.update(wall_ns=time.time_ns(), mono_ns=now, paused_ns=paused_ns)
         if self.host_steps is not None:
             sample["host"] = dict(physics_pid=os.getpid(), advances=self.host_steps,
                                   measured_ns=time.monotonic_ns())
             self.host_steps = []
+            if self.cycles is not None:
+                sample["host"]["cycles"] = self.cycles
+                self.cycles = []
         self.output.send(sample)
         self.pending.append(self.tick)
         return now
@@ -301,10 +323,15 @@ class Physics:
         start = self.sample(0)
         while not self.stop.is_set():
             step_ns, sample_ns = deadlines(self.tick, frame, camera_hz=camera_hz)
-            delay = (start + paused_ns + min(step_ns, sample_ns) - time.monotonic_ns()) / 1e9
-            if delay > 0 and self.stop.wait(delay):
+            deadline = start + paused_ns + min(step_ns, sample_ns)
+            before = time.monotonic_ns()
+            if before < deadline and self.stop.wait((deadline-before) / 1e9):
                 return
+            if self.cycles is not None:
+                awake = time.monotonic_ns()
             with self.lock:
+                if self.cycles is not None:
+                    self.cycles.append((before, deadline, awake, time.monotonic_ns()))
                 if sample_ns < step_ns:
                     self.sample(paused_ns)
                     frame += 1
@@ -322,6 +349,8 @@ def run(load, directory, gripper, output, published, stop, commands, camera_hz, 
     physics = Physics(load(directory), gripper, output, published, stop)
     if host_timing:
         physics.host_steps = []
+    if host_timing >= 2:
+        physics.cycles = []
     worker = threading.Thread(target=physics.commands, args=(commands,), daemon=True)
     worker.start()
     try:

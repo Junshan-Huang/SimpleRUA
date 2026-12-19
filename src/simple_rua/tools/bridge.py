@@ -1,4 +1,5 @@
 """Trusted, per-episode control socket. The MCP process never imports an environment."""
+import io
 import itertools
 import json
 import os
@@ -9,7 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from simple_rua.environment import MOTIONS, MotionResult
+from simple_rua.environment import MOTIONS, MotionResult, bridge_call
 
 from . import sandbox
 
@@ -24,11 +25,12 @@ def endpoint(root):
         os.close(fd)
 
 
-def request(root, tool, **args):
+def request(root, tool, *, _rpc=None, **args):
+    sender = dict(rpc_id=str(_rpc), client_pid=os.getpid(), sent_ns=time.monotonic_ns())
     with socket.socket(socket.AF_UNIX) as s, endpoint(root) as path:
         s.settimeout(95)
         s.connect(path)
-        s.sendall(json.dumps([tool, args], allow_nan=False).encode() + b"\n")
+        s.sendall(json.dumps([tool, args, sender], allow_nan=False).encode() + b"\n")
         with s.makefile("rb") as stream:
             reply = json.loads(stream.readline())
     if "error" in reply:
@@ -37,8 +39,10 @@ def request(root, tool, **args):
 
 
 class Bridge:
-    def __init__(self, root, env, log, shell):
+    def __init__(self, root, env, log, shell, *, driver=None):
+        self.driver = driver
         self.root, self.env, self.log = root, env, log
+        self.timing = env.spec.metadata.get("host_timing", 0) >= 2
         self.allowed = {"observe", "get_robot_spec", "view_image", *env.spec.tools}
         if callable(getattr(env, "validate_actions", None)):
             self.allowed.add("execute")
@@ -50,17 +54,20 @@ class Bridge:
             self.allowed.add("get_robot_state")
         self.changed = threading.Condition()
         self.max_age = 3_000_000_000 // env.spec.fps
-        self.latest = None
+        self.revalidate = env.spec.metadata.get("revalidate_static_frames", False)
+        self.latest = self.checked = None
         self.closed = False
         self.ids = itertools.count(1)
 
     def publish(self, sample):
         # Repeated video frames have no new pixels. Keep the state that
         # belongs to the rendered image, even if physics has advanced.
-        if sample.rgb is None:
+        if sample.rgb is None and not self.revalidate:
             return
         with self.changed:
-            self.latest = sample
+            if sample.rgb is not None:
+                self.latest = sample
+            self.checked = sample
             self.changed.notify_all()
 
     def observe(self, key, end_tick=0, step=None, *, initial=None):
@@ -69,22 +76,39 @@ class Bridge:
 
         def fresh():
             return self.closed or (self.latest is not None and self.latest.tick >= end_tick and
-                                   time.monotonic_ns() - self.latest.mono_ns <= self.max_age)
+                                   time.monotonic_ns() - self.checked.mono_ns <= self.max_age)
 
         if initial is not None:
-            sample, name = initial, "start.png"
+            sample, checked, name = initial, initial, "start.png"
         else:
-            with self.changed:
-                if not self.changed.wait_for(fresh, timeout=5):
-                    raise TimeoutError(f"No fresh camera frame after tick {end_tick}")
-                if self.closed:
-                    raise RuntimeError("Episode ended")
-                sample = self.latest
+            if self.driver:
+                sample = checked = self.driver.observe(key, end_tick)
+            else:
+                with self.changed:
+                    if not self.changed.wait_for(fresh, timeout=5):
+                        raise TimeoutError(f"No fresh camera frame after tick {end_tick}")
+                    if self.closed:
+                        raise RuntimeError("Episode ended")
+                    sample, checked = self.latest, self.checked
             name = f"step-{step:03}.png" if step else f"look-{key}.png"
+        if self.driver and initial is None:
+            self.driver.image(key, sample)
         copied_ns = time.monotonic_ns()
-        Image.fromarray(sample.rgb).save(self.root / "obs" / name, compress_level=1)
+        path = self.root / "obs" / name
+        timing = {}
+        if self.timing:
+            encoded = io.BytesIO()
+            Image.fromarray(sample.rgb).save(encoded, format="PNG", compress_level=1)
+            before = time.monotonic_ns()
+            with path.open("wb") as f:
+                f.write(encoded.getbuffer())
+            timing = dict(write_start_ns=before, write_end_ns=time.monotonic_ns(),
+                          frame=(sample.host or {}).get("frame"), step=step,
+                          checked_ns=checked.mono_ns, checked_tick=checked.tick)
+        else:
+            Image.fromarray(sample.rgb).save(path, compress_level=1)
         self.log("observation", id=key, image=name, sampled_tick=sample.tick, sampled_ns=sample.mono_ns,
-                 requested_ns=requested_ns, copied_ns=copied_ns, min_tick=end_tick)
+                 requested_ns=requested_ns, copied_ns=copied_ns, min_tick=end_tick, **timing)
         return dict(image=f"obs/{name}", data=dict(image_path=f"../obs/{name}", state=sample.state))
 
     def motions(self, key, actions, meta):
@@ -158,15 +182,22 @@ class Bridge:
             return self.motions(key, actions, meta)
         return dict(data=self.env.execute(tool, args))
 
-    def call(self, tool, args):
+    def call(self, tool, args, sender=None):
         key = next(self.ids)
-        self.log("tool.begin", id=key, tool=tool, arguments=args)
+        self.log("tool.begin", id=key, tool=tool, arguments=args, **(sender if self.timing and sender else {}))
         meta = {}
+        token = bridge_call.set(key)
         try:
+            if self.driver:
+                self.driver.begin(key, tool)
             answer = self.dispatch(key, tool, args, meta)
+            if self.driver:
+                self.driver.complete(key, tool, meta)
         except (ValueError, RuntimeError, OSError) as exc:
             self.log("tool.end", id=key, tool=tool, error=str(exc), **meta)
             return dict(error=str(exc))
+        finally:
+            bridge_call.reset(token)
         self.log("tool.end", id=key, tool=tool, result=answer, **meta)
         return answer
 
@@ -177,14 +208,27 @@ class Bridge:
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):
                 self.connection.settimeout(5)
-                tool, args = json.loads(self.rfile.readline(1024 * 1024))
-                result = bridge.call(tool, args)
+                tool, args, sender = json.loads(self.rfile.readline(1024 * 1024))
+                result = bridge.call(tool, args, sender)
                 try:
                     self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
+                    if bridge.driver:
+                        bridge.driver.released()
                 except (BrokenPipeError, ConnectionResetError):
                     bridge.log("tool.disconnected", tool=tool)
 
         with endpoint(self.root) as path, socketserver.UnixStreamServer(path, Handler) as server:
+            if self.driver:
+                # Keep all simulation and rendering on the caller thread.
+                def propagate(request, address):
+                    raise
+                server.handle_error = propagate
+                server.timeout = .03
+                try:
+                    yield server
+                finally:
+                    Path(path).unlink()
+                return
             thread = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
             thread.start()
             try:
