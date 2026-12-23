@@ -23,12 +23,14 @@ def deadlines(tick, frame, physics_hz=PHYSICS_HZ, camera_hz=CAMERA_HZ):
 
 
 class Physics:
+    sample_segment = staticmethod(timed_segment)
+
     def __init__(self, env, gripper, output, published, stop):
         self.env, self.gripper = env, gripper
         self.bind(env, gripper)
         self.history = np.empty((BACKTRACK_TICKS, 7), dtype=np.float32)
         self.origin = np.array([0, 0, env.table["height"]])
-        self.planner = MotionPlanner(self.arm, self.tcp, self.origin)
+        self.planner = MotionPlanner(self.arm, self.tcp, self.origin, sample_segment=self.sample_segment)
         self.tick = self.step = 0
         self.job = None
         self.lock = threading.Condition()
@@ -216,6 +218,12 @@ class Physics:
         rotation = (self.hand.entity_pose * self.sensor).to_transformation_matrix()[:3, :3]
         return float(np.linalg.norm(rotation @ reading + self.weight))
 
+    def retreat_targets(self, knots):
+        path = timed_segment(knots)
+        velocity = np.diff(path, axis=0, prepend=knots[:1]) * PHYSICS_HZ
+        velocity[-1] = 0
+        return path, velocity
+
     def backtrack(self, force, elapsed):
         job = self.job
         q = self.arm.qpos[:7]
@@ -223,9 +231,7 @@ class Physics:
         n = min(self.tick, BACKTRACK_TICKS)
         indices = (self.tick - 1 - np.arange(n)) % BACKTRACK_TICKS
         # Replay measured joints in reverse, easing in and out within velocity limits.
-        path = timed_segment(np.vstack((q, self.history[indices])))
-        velocity = np.diff(path, axis=0, prepend=q[None, :]) * PHYSICS_HZ
-        velocity[-1] = 0
+        path, velocity = self.retreat_targets(np.vstack((q, self.history[indices])))
         interrupted = job["index"] + 1
         self.mark("motion.backtrack", step=self.step, waypoint=interrupted, force_n=force,
                   joint_error_rad=float(error), source_tick=self.tick-n, target=path[-1].tolist(),

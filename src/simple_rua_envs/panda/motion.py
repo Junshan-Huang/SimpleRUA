@@ -9,6 +9,7 @@ TOPDOWN_DEG = 10
 MAX_ABS_X, MAX_ABS_Y = 0.60, 0.35
 MIN_Z, MAX_Z = 0.012, 0.55
 XYZ_LIMITS_TEXT = f"|x|<={MAX_ABS_X:.2f}, |y|<={MAX_ABS_Y:.2f}, {MIN_Z}<=z<={MAX_Z}"
+JOINT_ACCELERATION = 10.0  # nominal trajectory acceleration, rad/s²
 JOINT_SPEED = np.array([2.175]*4 + [2.61]*3)  # rad/s, from panda_v3.urdf
 
 
@@ -17,11 +18,15 @@ def tilt_deg(pose):
     return float(np.degrees(np.arccos(np.clip(-pose.to_transformation_matrix()[2, 2], -1, 1))))
 
 
-def timed_segment(knots):
+def segment_ticks(knots):
     # Cubic ease-in/out has peak slope 1.5 and peak acceleration 6.
     slope = np.max(np.abs(np.diff(knots, axis=0)), axis=0) * (len(knots)-1)
-    seconds = max(1.5 * np.max(slope / JOINT_SPEED), np.sqrt(6 * slope.max() / 10))
-    n = max(2, int(np.ceil(seconds * PHYSICS_HZ)))
+    seconds = max(1.5 * np.max(slope / JOINT_SPEED), np.sqrt(6 * slope.max() / JOINT_ACCELERATION))
+    return max(2, int(np.ceil(seconds * PHYSICS_HZ)))
+
+
+def timed_segment(knots):
+    n = segment_ticks(knots)
     t = np.arange(1, n+1) / n
     u = t*t*(3 - 2*t) * (len(knots)-1)
     i = np.minimum(u.astype(int), len(knots)-2)
@@ -29,7 +34,8 @@ def timed_segment(knots):
 
 
 class MotionPlanner:
-    def __init__(self, arm, tcp, origin):
+    def __init__(self, arm, tcp, origin, *, sample_segment=timed_segment):
+        self.sample_segment = sample_segment
         self.model = arm.create_pinocchio_model()
         self.tip = tcp.index
         self.limits = arm.qlimits[:7].astype(float).round(7)
@@ -111,6 +117,6 @@ class MotionPlanner:
                 end = inv * self.tcp_goal(point)
                 knots = self.cartesian_knots(q, start, end, index)
                 start = end
-            segments.append(timed_segment(knots))
+            segments.append(self.sample_segment(knots))
             q[:7] = knots[-1]
         return np.concatenate(segments), np.cumsum([len(s) for s in segments]).tolist()
