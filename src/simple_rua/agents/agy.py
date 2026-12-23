@@ -3,12 +3,46 @@ import os
 from pathlib import Path
 import shlex
 
-from .base import Harness, Launch, Opening
+from .base import Harness, Launch, ModelRequest, Opening
 
 
 class Antigravity(Harness):
     name = "agy"
     session_env = ("AGY_USE_LOGIN", "SSH_TTY", "GEMINI_API_KEY")
+
+    @classmethod
+    def model_requests(cls, trace):
+        # The CLI exposes response steps, not HTTP dispatch/first-token times.
+        seen = {}
+        model = None
+        with (trace / cls.trace_name).open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                event = row["event"]
+                if event.get("event") == "init":
+                    model = event["init"]["model"]
+                step = event.get("step_update", {})
+                if step.get("step_type") != "agent_response" or step.get("state") != "DONE":
+                    continue
+                key = f'{step["conversation_id"]}/{step["step_index"]}'
+                usage = step.get("usage") or {}
+                if key in seen:
+                    if usage != seen[key]:
+                        raise ValueError(f"Conflicting Antigravity step usage: {key}")
+                    continue
+                seen[key] = usage
+                complete = {"input_tokens", "output_tokens"} <= usage.keys()
+                yield ModelRequest(key, points={"receipt": row["mono_ns"]}, usage=usage,
+                                   model=model, status="completed" if complete else "partial")
+
+    @classmethod
+    def native_usage(cls, trace):
+        # On interruption this may also include tokens from an unfinished request.
+        with (trace / cls.trace_name).open() as stream:
+            for line in stream:
+                event = json.loads(line)["event"]
+                if event.get("event") == "result" and event["result"].get("usage"):
+                    yield event["result"]["usage"]
 
     def prepare(self, opening: Opening) -> Launch:
         env = self.environment()

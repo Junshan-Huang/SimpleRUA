@@ -104,6 +104,19 @@ class RequestTests(unittest.TestCase):
         self.assertIsNone(row.end_ns)
         self.assertEqual((row.points["sampling_start"], row.points["sampling_end"], row.ttft_ms), (1, 3, 70))
 
+    def test_antigravity_interrupted_receipt_separate_from_completed_steps(self):
+        step = dict(conversation_id="s", step_type="agent_response", state="DONE",
+                    step_index=4, usage=dict(input_tokens=8, cache_read_tokens=10, output_tokens=3))
+        reply = dict(event="step_update", step_update=step)
+        pending = dict(event="step_update", step_update=dict(step, step_index=5, state="ACTIVE"))
+        end = dict(event="result", result=dict(status="ERROR", error="interrupted",
+                                              usage=dict(input_tokens=10, cache_read_tokens=20, output_tokens=6)))
+        result = self.native("agy", reply, reply, pending, end)
+        self.assertEqual(result["by_status"], {"completed": 1})
+        self.assertEqual(result["completed_totals"], step["usage"])
+        self.assertEqual(result["status"], "mismatch")
+        self.assertEqual(result["completed_minus_native"]["output_tokens"], -3)
+
     def test_claude_completed_before_timeout_without_turn_receipt(self):
         def stream(mid, kind, **kw):
             return dict(type="stream_event", api_message_id=mid, event=dict(type=kind, **kw))
