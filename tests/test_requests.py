@@ -27,6 +27,36 @@ class RequestTests(unittest.TestCase):
         with (self.trace / "codex-timing.jsonl").open("a") as f:
             print(json.dumps(dict(wall_ns=800, mono_ns=1800, records=records)), file=f)
 
+    def native(self, adapter, *events):
+        with (self.trace / "agent.jsonl").open("w") as stream:
+            for i, event in enumerate(events, 1):
+                print(json.dumps(dict(mono_ns=i, event=event)), file=stream)
+        return export_requests(HARNESSES[adapter], self.trace, self.trace)
+
+    def test_claude_completed_before_timeout_without_turn_receipt(self):
+        def stream(mid, kind, **kw):
+            return dict(type="stream_event", api_message_id=mid, event=dict(type=kind, **kw))
+        msg = dict(id="m", usage=dict(input_tokens=100, output_tokens=2))
+        block = dict(type="assistant", request_id="req", message=msg)
+        result = self.native("claude", stream("m", "message_start", message=msg), block, block,
+                             stream("m", "message_delta", usage=dict(output_tokens=5)),
+                             stream("m", "message_delta", usage=dict(output_tokens=37)),
+                             stream("m", "message_stop"),
+                             stream("next", "message_start", message=dict(id="next", usage=msg["usage"])),
+                             stream("next", "message_delta", usage=dict(output_tokens=18)))
+        self.assertEqual(result["by_status"], {"completed": 1, "partial": 1})
+        self.assertEqual(result["completed_totals"], dict(input_tokens=100, output_tokens=37))
+        rows = (self.trace / "model_requests.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(rows[0])["id"], "req")
+
+    def test_claude_legacy_snapshot_is_not_complete(self):
+        msg = dict(id="m", usage=dict(input_tokens=100, output_tokens=2))
+        result = self.native("claude", dict(type="assistant", request_id="req", message=msg),
+                             dict(type="result", usage=dict(input_tokens=100, output_tokens=37)))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["completed_totals"], {})
+        self.assertEqual(result["native_totals"]["output_tokens"], 37)
+
     def test_tool_tail_excluded_and_native_totals_verified(self):
         self.batch(self.usage, self.send, dict(signal="completed", at=200))
         self.batch(self.recv, self.outer, self.usage, dict(signal="arguments", at=180),
