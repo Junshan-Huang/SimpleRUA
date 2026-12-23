@@ -299,6 +299,28 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls[0]["step"], 1)
         self.assertTrue(calls[0]["failed"])
 
+    def test_interrupted_batch_has_one_unreturned_motion(self):
+        from simple_rua.replay.index import session
+        actions = [dict(tool="gripper", width=.1), dict(tool="move_j", points=[[1, 2]])]
+        events = [
+            dict(event="tool.begin", mono_ns=0, id=2, tool="execute", arguments=dict(actions=actions)),
+            dict(event="motion.begin", mono_ns=1, data=dict(step=1, tool="gripper")),
+            dict(event="motion.end", mono_ns=2, data=dict(step=1)),
+            dict(event="motion.begin", mono_ns=3, data=dict(step=2, tool="move_j")),
+            dict(event="tool.end", mono_ns=5, id=2, step=1, error="Physics clock stopped"),
+        ]
+        calls, _, _ = session(None, None, events, lambda ns: ns)
+        self.assertEqual(calls[0]["steps"], [1, 2])
+        self.assertEqual(calls[0]["last_returned_step"], 1)
+        self.assertEqual(calls[0]["step"], 2)
+        events.insert(-1, dict(event="motion.end", mono_ns=4, data=dict(step=2)))
+        with self.assertRaisesRegex(ValueError, "Callback disagrees"):
+            session(None, None, events, lambda ns: ns)
+        events.pop(-2)
+        del events[-1]["error"]
+        with self.assertRaisesRegex(ValueError, "Callback disagrees"):
+            session(None, None, events, lambda ns: ns)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
     def test_environment_timeout_is_distinct_from_success(self):
         from examples.planar_arm import make

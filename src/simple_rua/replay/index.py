@@ -155,6 +155,7 @@ def legacy(trace, dest, events, task_ns):
 
 def session(trace, dest, events, task_ns):
     calls, notes, by_id = [], [], {}
+    ended = {e.get("data", e)["step"] for e in events if e["event"] == "motion.end"}
     submissions = {e["mono_ns"] for e in events if e["event"] == "agent.submitted"}
     views = [dict(ms=0, label="Start", file="start.png")]
     for event in events:
@@ -190,7 +191,13 @@ def session(trace, dest, events, task_ns):
             call = by_id.pop(event["id"])
             call.update(done=ms, failed="error" in event)
             if "step" in event and call.get("step") != event["step"]:
-                raise ValueError(f"Callback disagrees with motion at call {event['id']}")
+                # On cutoff, execute reports the last returned action. The next
+                # action may have started without ever producing a motion result.
+                steps = call.get("steps", [])
+                if not (call["failed"] and len(steps) >= 2 and steps[-2] == event["step"]
+                        and steps[-2] in ended and steps[-1] not in ended):
+                    raise ValueError(f"Callback disagrees with motion at call {event['id']}")
+                call["last_returned_step"] = event["step"]
         elif kind == "view":
             name = event["image"]
             if not re.fullmatch(r"view-\d+\.png", name):
