@@ -14,28 +14,78 @@ class Claude(Harness):
     events = staticmethod(stream_json_events)
     submitted = staticmethod(stream_json_submitted)
 
+    def instrument(self, launch):
+        # The ordinary assistant envelope only contains the initial usage snapshot.
+        launch.argv.append("--include-partial-messages")
+        return launch
+
+    @staticmethod
+    def counters(usage):
+        fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+        values = {k: usage[k] for k in fields if usage.get(k) is not None}
+        thinking = (usage.get("output_tokens_details") or {}).get("thinking_tokens")
+        if thinking is not None:
+            values["thinking_tokens"] = thinking
+        return values
+
     @classmethod
     def model_requests(cls, trace):
-        # A response may arrive as several assistant blocks sharing a request ID.
-        # The CLI receipt gives no evidence of when the API request began.
+        # Join stream events to assistant blocks by message ID, without guessing
+        # a dispatch time or attributing a cut-off turn to the previous request.
         records = {}
         with (trace / cls.trace_name).open() as stream:
             for line in stream:
                 row = json.loads(line)
-                native = row["event"]
-                if native.get("type") != "assistant" or not native.get("request_id"):
+                native, stamp = row["event"], row["mono_ns"]
+                if native.get("type") == "stream_event":
+                    event = native["event"]
+                    kind = event["type"]
+                    if kind not in ("message_start", "message_delta", "message_stop"):
+                        continue
+                    msg = event.get("message", {})
+                    key = native.get("api_message_id") or msg.get("id")
+                elif native.get("type") == "assistant":
+                    msg = native["message"]
+                    key = msg.get("id") or native.get("request_id")
+                    kind = "assistant"
+                else:
                     continue
-                key = native["request_id"]
-                stamp = row["mono_ns"]
-                record = records.setdefault(key, ModelRequest(key, points={"receipt": stamp}))
-                usage = native["message"].get("usage") or {}
-                if usage:
-                    record.points["usage"] = stamp
-                    for field in ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                                  "cache_creation_input_tokens"):
-                        if usage.get(field) is not None:
-                            record.usage[field] = int(usage[field])
-        yield from records.values()
+                if not key:
+                    continue
+                record = records.setdefault(key, dict(id=key, points={"receipt": stamp}, usage={}))
+                if kind == "message_stop":
+                    record["points"]["stop"] = stamp
+                    if "delta" in record["points"] and "input_tokens" in record["usage"]:
+                        record["status"] = "completed"
+                elif kind == "message_delta":
+                    # Usage deltas are cumulative. Never sum snapshots for a single message.
+                    values = cls.counters(event.get("usage") or {})
+                    if values:
+                        record["usage"].update(values)
+                        record["points"]["usage"] = stamp
+                        if "output_tokens" in values:
+                            record["points"]["delta"] = stamp
+                else:
+                    if native.get("request_id"):
+                        record["id"] = native["request_id"]
+                    if msg.get("model"):
+                        record["model"] = msg["model"]
+                    values = cls.counters(msg.get("usage") or {})
+                    if values and "delta" not in record["points"]:
+                        # Preserve legacy snapshots for investigation only. They
+                        # cannot qualify as completed without a cumulative delta.
+                        record["usage"].update(values)
+                        record["points"]["usage"] = stamp
+        for record in records.values():
+            yield ModelRequest(**record)
+
+    @classmethod
+    def native_usage(cls, trace):
+        with (trace / cls.trace_name).open() as stream:
+            for line in stream:
+                native = json.loads(line)["event"]
+                if native.get("type") == "result" and native.get("usage"):
+                    yield cls.counters(native["usage"])
 
     def prepare(self, opening: Opening) -> Launch:
         env = self.environment()
