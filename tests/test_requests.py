@@ -33,6 +33,77 @@ class RequestTests(unittest.TestCase):
                 print(json.dumps(dict(mono_ns=i, event=event)), file=stream)
         return export_requests(HARNESSES[adapter], self.trace, self.trace)
 
+    def claude_batch(self, *records):
+        with (self.trace / "claude-timing.jsonl").open("a") as stream:
+            print(json.dumps(dict(wall_ns=800, mono_ns=1800, records=records)), file=stream)
+
+    def test_claude_attempt_timing_and_redaction(self):
+        from simple_rua.agents.claude_timing import select
+        attrs = [dict(key=k, value=dict(stringValue=v)) for k, v in (
+            ("request_id", "req"), ("attempt", "2"), ("ttft_ms", "54"), ("prompt", "secret"))]
+        span = dict(name="claude_code.llm_request", traceId="t", spanId="s", attributes=attrs,
+                    startTimeUnixNano="100", endTimeUnixNano="300",
+                    events=[dict(name="gen_ai.request.attempt", timeUnixNano=t) for t in ("105", "155")])
+        packet = dict(resourceSpans=[dict(scopeSpans=[dict(spans=[span, dict(span, name="other")])])])
+        raw, = select(packet)
+        self.assertNotIn("secret", json.dumps(raw))
+        self.claude_batch(raw, raw)
+
+        def event(kind, **kw):
+            return dict(type="stream_event", api_message_id="m", event=dict(type=kind, **kw))
+
+        msg = dict(id="m", usage=dict(input_tokens=2, output_tokens=0))
+        arg = event("content_block_delta", delta=dict(type="input_json_delta", partial_json="{}"))
+        result = self.native("claude", dict(type="system", subtype="status", status="requesting"),
+                             event("message_start", message=msg), arg, arg,
+                             dict(type="assistant", message=msg, request_id="req"),
+                             event("message_delta", usage=dict(output_tokens=19)), event("message_stop"),
+                             dict(type="result", usage=dict(input_tokens=2, output_tokens=19)))
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual((result["timed"], result["with_sampling"], result["with_output_delta"]), (1, 1, 1))
+        row, = HARNESSES["claude"].model_requests(self.trace)
+        self.assertEqual((row.start_ns, row.end_ns, row.attempts, row.ttft_ms), (1100, 1300, 2, 54))
+        self.assertEqual(row.timing_source, "claude_code.llm_request")
+        self.assertEqual(row.points["attempt_2"], 1155)
+        self.assertEqual((row.points["receipt"], row.points["arguments"], row.points["stop"]), (2, 3, 7))
+
+    def test_claude_cancelled_unknown_and_pending(self):
+        from simple_rua.agents.claude_timing import select
+        attrs = [dict(key=k, value=dict(stringValue=v)) for k, v in (
+            ("event.name", "api_request"), ("request_id", "req"), ("request_status", "cancelled"),
+            ("error", "secret"))]
+        log = dict(attributes=attrs, timeUnixNano="400")
+        record, = select(dict(resourceLogs=[dict(scopeLogs=[dict(logRecords=[log])])]))
+        self.assertNotIn("secret", json.dumps(record))
+        self.claude_batch(record, dict(id="unrelated", span="s", trace="t", start=1, end=2, failed=False,
+                                      attempts=[], attempt=None, ttft_ms=None, model="test"))
+        msg = dict(id="m", usage=dict(input_tokens=2, output_tokens=0))
+        result = self.native("claude", dict(type="assistant", message=msg, request_id="req"),
+                             dict(type="stream_event", api_message_id="m",
+                                  event=dict(type="message_delta", usage=dict(output_tokens=100))),
+                             dict(type="stream_event", api_message_id="m", event=dict(type="message_stop")),
+                             dict(type="system", subtype="status", status="requesting"))
+        self.assertEqual(result["completed_totals"], {})
+        self.assertEqual(result["by_status"], {"cancelled": 1, "unlinked_span": 1, "partial": 1})
+        cancelled, pending, other = HARNESSES["claude"].model_requests(self.trace)
+        self.assertIsNone(cancelled.start_ns)
+        self.assertEqual(cancelled.points["cancelled"], 1400)
+        self.assertEqual(pending.points, {"sampling_start": 4})
+        self.assertIsNone(pending.end_ns)
+        self.assertEqual(other.id, "unrelated")
+
+    def test_claude_missing_span_does_not_infer_dispatch(self):
+        result = self.native("claude", dict(type="system", subtype="status", status="requesting"),
+                             dict(type="stream_event", api_message_id="m", ttft_ms=70,
+                                  event=dict(type="message_start", message=dict(id="m"))),
+                             dict(type="assistant", is_api_error_message=True,
+                                  message=dict(id="m"), request_id="failed"))
+        self.assertEqual(result["by_status"], {"failed": 1})
+        row, = HARNESSES["claude"].model_requests(self.trace)
+        self.assertIsNone(row.start_ns)
+        self.assertIsNone(row.end_ns)
+        self.assertEqual((row.points["sampling_start"], row.points["sampling_end"], row.ttft_ms), (1, 3, 70))
+
     def test_claude_completed_before_timeout_without_turn_receipt(self):
         def stream(mid, kind, **kw):
             return dict(type="stream_event", api_message_id=mid, event=dict(type=kind, **kw))

@@ -35,8 +35,10 @@ def summarize(records, turns):
         status = "verified"
     else:
         status = "unverified"
+    timed = [r for r in complete if r.start_ns is not None and r.end_ns is not None]
     return dict(status=status, by_status=dict(Counter(r.status for r in records)),
-                timed=sum(r.start_ns is not None and r.end_ns is not None for r in complete),
+                timed=len(timed), timing_sources=dict(Counter(r.timing_source or "unknown" for r in timed)),
+                with_sampling=sum("sampling_start" in r.points and "sampling_end" in r.points for r in complete),
                 with_usage=sum(fields <= r.usage.keys() for r in complete),
                 with_output_delta=sum("text" in r.points or "arguments" in r.points for r in complete),
                 completed_totals=measured, native_turns=len(turns), native_totals=native,

@@ -36,7 +36,7 @@ The adapter owns all CLI-specific parsing. Environments select detailed host tim
 - `model_requests(trace)` yields one ModelRequest per identifiable request. Use a stable ID, optional measured start and end, a dictionary of milestone timestamps in host monotonic nanoseconds, and available native usage counters. Repeated content blocks from the same response share a request. Leave unsupported fields empty.
 - `native_usage(trace)` yields token counters from independent completed-turn receipts.
 
-Codex emits timing spans and usage through a loopback OTLP collector. The collector saves only selected timestamps, identifiers, model names and counts. Claude Code can report usage and output receipt times without a known request start. The recording layer retains these partial observations. Neither adapter supplies a target-time policy. Timed episodes use the same launch, permissions, observations and tool interface as other sessions.
+Codex and Claude Code export timing spans through a per-session loopback OTLP collector. Each adapter filters the data before writing to disk. Neither adapter supplies a target-time policy. Timed episodes use the same launch, permissions, observations and tool interface as other sessions.
 
 ### Request telemetry and reconciliation
 
@@ -58,3 +58,23 @@ time of the first generated token. Never infer it from the span end.
 Codex input includes cached input and output includes reasoning. Never add the
 breakdowns or the native receipt to the request totals. Receipt-only evidence from other
 adapters, including initial Claude stream usage, does not count as completed usage.
+
+Claude Code combines its [native OTLP tracing](https://code.claude.com/docs/en/monitoring-usage#traces-beta)
+with streaming JSON. The loopback collector stores only selected identifiers, model, status
+and timing in `claude-timing.jsonl`. The adapter links a `claude_code.llm_request` span to
+the streamed response by provider request ID. Its start and end cover a logical request,
+including retries. `attempts` counts attempts and `points.attempt_1`, `attempt_2` and so on
+mark the CLI's attempt events. A span can end after the last streamed block.
+`ttft_ms` is the native delay to the first stream event on the responding attempt.
+Each OTLP batch records a paired wall and monotonic clock sample to map times to H.
+The CLI clock's precision and wall clock adjustments limit the accuracy of this mapping.
+
+The stdout reader separately timestamps the outer `requesting` status, first response
+receipt, first text, arguments and thinking deltas, cumulative usage and `message_stop`.
+These are CLI observations. An interrupted request may have only a sampling start.
+A missing span leaves request boundaries empty, even if a complete sampling interval
+was observed. Never infer a send time by subtracting TTFT from the stdout timestamp.
+Failed, cancelled, partial and unlinked records do not contribute to completed usage.
+Compare `timed` and `with_sampling` against `by_status.completed` in `model_usage.json`.
+The supervisor warns when completed requests are missing native intervals. Managed
+settings or an abrupt process exit can prevent the CLI from exporting its final spans.

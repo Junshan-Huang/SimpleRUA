@@ -167,6 +167,23 @@ class TimingContract(unittest.TestCase):
                 self.assertEqual(events.count("agent.submitted"), int(name in ("codex","claude","qwen","agy")))
                 self.assertEqual(events[-1], "agent.reaped")
 
+    def test_terminated_stdout_keeps_completed_lines(self):
+        from types import SimpleNamespace
+        from simple_rua.runner import collect
+        trace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        good = json.dumps(dict(type="system", subtype="status", status="requesting"))+"\n"
+        proc = SimpleNamespace(stdout=[good.encode(), b'{"type":"text","text":"\xe4\xbd'], pid=123, wait=lambda: -9)
+        events = []
+        code = collect(proc, trace, "claude", lambda name, **kw: events.append(name), HARNESSES["claude"], True)
+        self.assertEqual(code, -9)
+        self.assertEqual(events, ["agent.truncated", "agent.reaped"])
+        row, = HARNESSES["claude"].model_requests(trace)
+        self.assertEqual(row.status, "partial")
+        self.assertIn("sampling_start", row.points)
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(json.JSONDecodeError):
+            proc.stdout = ['{"type":\n']
+            collect(proc, Path(folder), "claude", lambda *a, **kw: None, HARNESSES["claude"])
+
     def test_two_responses_with_one_native_id(self):
         trace = Path(self.enterContext(tempfile.TemporaryDirectory()))
         native = dict(type="assistant", request_id="r1", message=dict(usage=dict(output_tokens=12)))

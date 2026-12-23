@@ -100,6 +100,7 @@ def requests(trace):
             key = sid if len(sends) <= 1 else send["span"]
             row = ModelRequest(
                 id=f"{tid}/{key}", start_ns=points.get("dispatch"), points=points,
+                timing_source="codex.stream_request" if send else None,
                 usage=usage[0]["usage"] if usage else {}, model=outer.get("model") if outer else None,
                 status="unlinked_usage" if usage and not send and not outer else "partial",
             )

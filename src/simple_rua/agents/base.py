@@ -69,6 +69,9 @@ class ModelRequest:
     usage: dict[str, int] = field(default_factory=dict)
     model: str | None = None
     status: str = "partial"
+    timing_source: str | None = None
+    attempts: int | None = None
+    ttft_ms: int | None = None
 
     def __post_init__(self):
         if any(type(n) is not int or n < 0 for n in self.usage.values()):

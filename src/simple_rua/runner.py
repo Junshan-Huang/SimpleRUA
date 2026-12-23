@@ -42,8 +42,16 @@ def collect(proc, trace, agent, log, harness=None, host_timing=False):
     name = harness.trace_name if harness else "agent.jsonl"
     with (trace / name).open("x") as stream:
         for line in proc.stdout:
-            event = json.loads(line)
             stamp = dict(wall_ns=time.time_ns(), mono_ns=time.monotonic_ns())
+            try:
+                event = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                # SIGKILL can cut the last stdout record mid-write. Keep earlier
+                # evidence, and never accept a malformed complete line.
+                if line[-1:] in ("\n", b"\n") or proc.wait() == 0:
+                    raise
+                log("agent.truncated", source=agent, **stamp)
+                break
             write_line(stream, dict(**stamp, event=event))
             if harness is None:
                 log("message", source=agent, text=event["text"], **stamp)
@@ -68,13 +76,14 @@ def stop_agent(proc, cleanup):
             os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             proc.wait()
-    # An MCP caller can still be waiting for a cancelled motion.
-    cleanup.close()
+    # Keep telemetry receivers alive while the CLI flushes final requests.
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
+    finally:
+        cleanup.close()
 
 
 def source_path():
@@ -170,7 +179,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                     log("agent.start", source=agent)
                     proc = subprocess.Popen(cmd, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
                                             cwd=out / "work" if agent != "scripted" else None,
-                                            start_new_session=True, text=True, env=proc_env)
+                                            start_new_session=True, env=proc_env)
                     if spec.metadata.get("host_timing"):
                         log("agent.spawned", source=agent, pid=proc.pid)
                     future = pool.submit(collect, proc, trace, agent, log, harness,
@@ -199,7 +208,11 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
         (trace / "exit.json").write_text(json.dumps(dict(wall_ns=time.time_ns(), code=code, status=status)))
         result = recorder.finish(status, code)
         if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
-            export_requests(harness, trace, trace, proc.pid)
+            usage = export_requests(harness, trace, trace, proc.pid)
+            complete = usage["by_status"].get("completed", 0)
+            if usage["timed"] < complete:
+                print(f"Missing native request intervals for {complete-usage['timed']}/{complete} "
+                      f"completed requests. Inspect {trace / 'model_usage.json'}", file=sys.stderr)
         return result
 
 
