@@ -31,6 +31,9 @@ class Physics:
         self.history = np.empty((BACKTRACK_TICKS, 7), dtype=np.float32)
         self.origin = np.array([0, 0, env.table["height"]])
         self.planner = MotionPlanner(self.arm, self.tcp, self.origin, sample_segment=self.sample_segment)
+        self.init_clock(output, published, stop)
+
+    def init_clock(self, output, published, stop):
         self.tick = self.step = 0
         self.job = None
         self.lock = threading.Condition()
@@ -74,7 +77,9 @@ class Physics:
             state["yaw_deg"] = round(float(np.degrees(np.arctan2(axis[1], axis[0]))), 2)
         return state
 
-    def solve_ik(self, x, y, z, yaw=None, quat_wxyz=None):
+    def solve_ik(self, x, y, z, yaw=None, quat_wxyz=None, arm=None):
+        if arm is not None:
+            raise ValueError("An arm selector requires a dual-arm robot")
         if (yaw is None) == (quat_wxyz is None) or (quat_wxyz is not None and len(quat_wxyz) != 4):
             raise ValueError("Provide either yaw or a four-component quat_wxyz")
         goal = self.planner.tcp_goal([x, y, z, yaw] if yaw is not None else [x, y, z, *quat_wxyz])

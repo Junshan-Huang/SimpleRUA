@@ -63,12 +63,13 @@ def create_server(root, tools):
         return request(root, "get_robot_state")["data"]
 
     def solve_ik(x: float, y: float, z: float, yaw: float | None = None,
-                 quat_wxyz: list[float] | None = None) -> dict:
-        """Solve a TCP pose without moving. Use yaw degrees or a unit quaternion [qw,qx,qy,qz]."""
-        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz)["data"]
+                 quat_wxyz: list[float] | None = None, arm: Literal["left", "right"] | None = None) -> dict:
+        """Solve a TCP pose without moving. Use yaw degrees or [qw,qx,qy,qz]. Select arm for dual YAM."""
+        side = {} if arm is None else {"arm": arm}
+        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz, **side)["data"]
 
     def move_j(points: list[list[float]]) -> CallToolResult:
-        """Interpolate absolute joint waypoints in radians. Returns final state and RGB."""
+        """Interpolate absolute joint waypoints using the layout in get_robot_spec. Returns final state and RGB."""
         return observation("move_j", points=points)
 
     def move_l(points: list[list[float]]) -> CallToolResult:

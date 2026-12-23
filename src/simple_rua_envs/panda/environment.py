@@ -60,6 +60,7 @@ class Panda:
     policy = None
     process = None
     controller = physics.Physics
+    moved = staticmethod(moved)
 
     def __init__(self, directory, gripper, *, camera_hz=CAMERA_HZ):
         if gripper not in GRIPPERS:
@@ -102,6 +103,10 @@ class Panda:
             self.scene.objects[name].entity.set_pose(sapien.Pose(p[:3], p[3:]))
         return observe(self.scene.scene, self.camera)
 
+    @staticmethod
+    def public_state(state):
+        return {k: state[k] for k in ("joints", "xyz", "quat_wxyz", "width", "yaw_deg") if k in state}
+
     def stream(self, stop):
         ctx = mp.get_context("spawn")
         self.shutdown = ctx.Event()
@@ -121,13 +126,13 @@ class Panda:
             if stop.is_set():
                 self.shutdown.set()
             if not self.samples.poll(60 if zero is None else 6):
-                raise TimeoutError("Panda physics stopped publishing camera samples")
+                raise TimeoutError("Physics stopped publishing camera samples")
             try:
                 row = self.samples.recv()
             except EOFError:
                 self.process.join(2)
                 if not stop.is_set() or self.process.exitcode != 0:
-                    raise RuntimeError(f"Panda physics stopped (exit {self.process.exitcode})") from None
+                    raise RuntimeError(f"Physics stopped (exit {self.process.exitcode})") from None
                 return
             if isinstance(row, Event):
                 yield row
@@ -141,7 +146,7 @@ class Panda:
             now = (row["step"], row["moving"], state["left_contact"], state["right_contact"])
             key = np.array(row["q"] + [v for pose in row["poses"].values() for v in pose])
             rgb = None
-            if previous is None or now != activity or n - last_render >= refresh_frames or moved(key, previous):
+            if previous is None or now != activity or n - last_render >= refresh_frames or self.moved(key, previous):
                 if timing is not None:
                     timing["render_start_ns"] = time.monotonic_ns()
                 rgb = self.render_sample(row)
@@ -155,7 +160,7 @@ class Panda:
             if timing is not None:
                 timing["evaluate_end_ns"] = time.monotonic_ns()
             published.value = row["tick"]
-            public = {k: state[k] for k in ("joints", "xyz", "quat_wxyz", "width", "yaw_deg") if k in state}
+            public = self.public_state(state)
             yield Frame(row["tick"], rgb, public, evaluation, row["step"], row["moving"],
                         row["paused_ns"], row["wall_ns"], row["mono_ns"], gripper_gap_m=state["width"], host=timing)
             n += 1

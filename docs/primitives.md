@@ -13,7 +13,7 @@ The harness defines the tool names and argument formats. Each environment select
 | `observe_goal()` | Fixed goal image and relative PNG path, available for tasks with a goal image. |
 | `get_robot_state()` | Scripted policies only. Read the robot measurements without an image. |
 | `solve_ik(x, y, z, …)` | Request a joint solution without moving. Pass `yaw` in degrees or `quat_wxyz`. |
-| `move_j(points)` | Absolute joint waypoints in radians. Each row has one angle per controlled joint. |
+| `move_j(points)` | Absolute joint waypoints in the layout and units from `get_robot_spec()`. |
 | `move_l(points)` | Straight tool centre point (TCP) segments with approximate orientation tracking. Each row is `[x, y, z, qw, qx, qy, qz]`. |
 | `move_xyzyaw(points)` | Top-down TCP segments. Each row is `[x, y, z, yaw_degrees]`. |
 | `gripper(width)` | Set the total finger gap in metres. |
@@ -82,3 +82,20 @@ The bundled Panda scenes run at 250 Hz with the PhysX PGS solver. The arm uses 2
 Pushing and grasping can involve contact. During arm motion the controller samples wrist reaction force at each physics step, compensating for the weight of the hand assembly. Acceleration still contributes to the measured load. At 50 N or above it records `motion.backtrack` and commands one retreat along the last 100 ms of measured joint positions, or the available history if shorter. The retreat keeps the gripper command and does not recheck the force. A standalone gripper command does not trigger a retreat.
 
 The tool returns `stalled` with the interrupted segment, the measured state and a new camera image. For example, a stall while moving from waypoint 1 to waypoint 2 cancels the remaining waypoints and any later actions in the batch. A waypoint tracking error greater than 0.06 rad also stops the sequence, without commanding a retreat.
+
+## Dual YAM in AsPictured
+
+The optional Newton environment in AsPictured uses `simple_rua_envs.yam` with the RoboCurve station package `yam_arena` and SciPy 1.16.3. The AsPictured CLI selects it with `--robot yam --newton-assets`. The bundled SimpleRUA tasks still use their own robots.
+
+Each `move_j` waypoint and measured `joint_pos` has 14 values. The left arm comes first, then the right. Each group has six joint angles in radians and one normalized opening from 0 (closed) to 1 (93.9 mm). Both arms share one motion clock. Hold the other arm by repeating its targets. The two measured TCP poses are under `state.left` and `state.right`.
+
+`solve_ik` requires `arm="left"` or `arm="right"` and returns the six angles for that arm. For example, this scripted motion opens both grippers and reaches above two points. Check clearance before using it in a scene.
+
+```python
+point = []
+for arm, x in (("left", -.22), ("right", .22)):
+    reply = await call("solve_ik", arm=arm, x=x, y=-.05, z=.18, yaw=0)
+    point.extend(json.loads(reply.content[0].text)["joints"])
+    point.append(1.)
+reply = await call("move_j", points=[point])
+```
