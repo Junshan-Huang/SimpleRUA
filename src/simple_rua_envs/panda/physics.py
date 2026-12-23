@@ -25,13 +25,7 @@ def deadlines(tick, frame, physics_hz=PHYSICS_HZ, camera_hz=CAMERA_HZ):
 class Physics:
     def __init__(self, env, gripper, output, published, stop):
         self.env, self.gripper = env, gripper
-        self.arm, _ = attach(env, gripper, camera=False)
-        self.tcp = self.arm.find_link_by_name("panda_hand_tcp")
-        self.hand = self.arm.find_link_by_name("panda_hand")
-        self.sensor = self.hand.joint.pose_in_child
-        # The hand is the root of the gripper and camera subtree.
-        mass = sum(link.mass for link in self.arm.links[self.hand.index:])
-        self.weight = mass * env.scene.physx_system.config.gravity
+        self.bind(env, gripper)
         self.history = np.empty((BACKTRACK_TICKS, 7), dtype=np.float32)
         self.origin = np.array([0, 0, env.table["height"]])
         self.planner = MotionPlanner(self.arm, self.tcp, self.origin)
@@ -43,6 +37,15 @@ class Physics:
         self.call = None
         self.output, self.published, self.stop = output, published, stop
 
+    def bind(self, env, gripper):
+        self.arm, _ = attach(env, gripper, camera=False)
+        self.tcp = self.arm.find_link_by_name("panda_hand_tcp")
+        self.hand = self.arm.find_link_by_name("panda_hand")
+        self.sensor = self.hand.joint.pose_in_child
+        # The hand is the root of the gripper and camera subtree.
+        mass = sum(link.mass for link in self.arm.links[self.hand.index:])
+        self.weight = mass * env.scene.physx_system.config.gravity
+
     def mark(self, event, **data):
         if self.call is not None and event.startswith("motion."):
             data["call"] = self.call
@@ -50,11 +53,14 @@ class Physics:
         self.output.send(row)
         return row.mono_ns
 
+    def touching(self):
+        # Ignore nearby pairs without a contact impulse.
+        return {b.entity.name for c in self.env.scene.get_contacts()
+                if any(p.impulse @ p.impulse > 1e-12 for p in c.points) for b in c.bodies}
+
     def measure(self):
         pose, q = self.tcp.entity_pose, self.arm.qpos
-        # Ignore nearby pairs without a contact impulse.
-        touching = {b.entity.name for c in self.env.scene.get_contacts()
-                    if any(p.impulse @ p.impulse > 1e-12 for p in c.points) for b in c.bodies}
+        touching = self.touching()
         state = dict(xyz=(pose.p - self.origin).round(5).tolist(),
                      quat_wxyz=pose.q.astype(float).round(7).tolist(),
                      joints=q[:7].astype(float).round(7).tolist(),
@@ -145,9 +151,8 @@ class Physics:
         begin = time.monotonic_ns()
         points, path, ends = self.plan(tool, args, current, pose, base)
         if tool == "gripper":
-            joints, velocity = self.arm.active_joints[7:], np.zeros_like(path)
+            velocity = np.zeros_like(path)
         else:
-            joints = self.arm.active_joints[:7]
             velocity = self.arm_velocity_targets(path, ends, current)
         planned = time.monotonic_ns()
         plan_ms = (planned - begin) / 1e6
@@ -162,7 +167,7 @@ class Physics:
                 raise RuntimeError("Arm moved during planning. Check the state and retry.")
             self.step += 1
             self.job = req = dict(start=self.tick, path=path, velocity=velocity, ends=ends,
-                                  index=0, joints=joints, tool=tool)
+                                  index=0, tool=tool)
             self.mark("motion.begin", step=self.step, tool=tool, points=points, end_offsets=ends,
                       plan_ms=round(plan_ms, 4), plan_tick=plan_tick, plan_start_ns=begin, plan_end_ns=planned)
             return req
@@ -244,9 +249,7 @@ class Physics:
         measured = self.measure()
         self.mark("motion.waypoint", step=self.step, index=waypoint, measured=measured, motion=motion)
         if motion == "stalled":
-            for joint, value in zip(job["joints"], arm.qpos[:7], strict=True):
-                joint.set_drive_target(value)
-                joint.set_drive_velocity_target(0)
+            self.targets(False, arm.qpos[:7], np.zeros(7))
         elif not final:
             job["index"] += 1
             return
@@ -291,6 +294,19 @@ class Physics:
                 raise TimeoutError(f"Camera failed to drain at tick {self.tick}")
         return self.mark("camera.resume", published_tick=self.published.value) - begin
 
+    def targets(self, fingers, position, velocity):
+        joints = self.arm.active_joints[7:] if fingers else self.arm.active_joints[:7]
+        if len(joints) != len(velocity) or (position is not None and len(joints) != len(position)):
+            raise ValueError("Drive target count does not match the joint group")
+        for i, joint in enumerate(joints):
+            if position is not None:
+                joint.set_drive_target(position[i])
+            joint.set_drive_velocity_target(velocity[i])
+
+    def simulate(self):
+        self.arm.qf = self.arm.compute_passive_force()
+        self.env.scene.step()
+
     def advance(self):
         self.history[self.tick % BACKTRACK_TICKS] = self.arm.qpos[:7]
         job = self.job
@@ -298,18 +314,14 @@ class Physics:
             elapsed = self.tick + 1 - job["start"]
             if elapsed <= len(job["path"]):
                 pos, vel = job["path"][elapsed-1], job["velocity"][elapsed-1]
-                for joint, p, v in zip(job["joints"], pos, vel, strict=True):
-                    joint.set_drive_target(p)
-                    joint.set_drive_velocity_target(v)
-        self.arm.qf = self.arm.compute_passive_force()
-        self.env.scene.step()
+                self.targets(job["tool"] == "gripper", pos, vel)
+        self.simulate()
         self.tick += 1
         if not job:
             return
         if elapsed == len(job["path"]) and job["tool"] != "gripper":
             # The final braking torque applies for one tick only.
-            for joint in job["joints"]:
-                joint.set_drive_velocity_target(0.)
+            self.targets(False, None, np.zeros(7))
         if job["tool"] != "gripper" and "interrupted" not in job:
             force = self.wrist_force()
             if force >= WRIST_LIMIT_N:
@@ -345,8 +357,8 @@ class Physics:
                     self.host_steps.append((begin, time.monotonic_ns()))
 
 
-def run(load, directory, gripper, output, published, stop, commands, camera_hz, host_timing=False):
-    physics = Physics(load(directory), gripper, output, published, stop)
+def run(load, directory, gripper, output, published, stop, commands, camera_hz, host_timing=False, controller=Physics):
+    physics = controller(load(directory), gripper, output, published, stop)
     if host_timing:
         physics.host_steps = []
     if host_timing >= 2:
