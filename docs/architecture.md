@@ -24,6 +24,7 @@ SimpleRUA runs a robot agent, records a continuous camera stream and makes the e
 | Location | Responsibility |
 | --- | --- |
 | [environment.py](../src/simple_rua/environment.py) | The public Python protocol and records passed across it |
+| [real_robot.py](../src/simple_rua/real_robot.py) | Read-only by default. Wraps local sensor and controller calls, emits motion events and matches feedback to exposure times |
 | [runner.py](../src/simple_rua/runner.py) | Start the environment stream before the agent, run one episode, drain workers and finalize the recording |
 | [tools](../src/simple_rua/tools/) | MCP schemas, local control bridge, latest public observation and sandboxed tools |
 | [agents](../src/simple_rua/agents/) | Launch a [native CLI](agents.md) or a trusted MCP baseline and collect public messages |
@@ -37,6 +38,8 @@ SimpleRUA runs a robot agent, records a continuous camera stream and makes the e
 The two bundled environments share a Panda implementation. The external example lives outside both installable Python packages. The wheel includes the bundled resources. Only a selected environment imports its simulator.
 
 ## Connect an environment
+
+For a local robot, follow the [station integration guide](real_robot.md) and [Linux checks](linux.md). The guide starts with a read-only camera probe in a separate directory and covers controller feedback, fault handling and the dual YAM observation layout.
 
 On Linux with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
 

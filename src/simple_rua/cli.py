@@ -18,12 +18,45 @@ def factory(name, task):
     return builtin(name, task)[1]
 
 
+def check_agent(agent):
+    """Probe the host without opening a station or starting a model."""
+    import platform
+    import socket
+    from tempfile import TemporaryDirectory
+
+    from .tools import sandbox
+    from .tools.bridge import endpoint
+
+    print("Host", platform.system(), platform.machine(), platform.release())
+    if sys.platform != "linux":
+        raise RuntimeError("Live MCP control uses Linux /proc/self/fd and Unix sockets")
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        for name in ("trace", "work", "obs"):
+            (root / name).mkdir()
+        with endpoint(root) as path, socket.socket(socket.AF_UNIX) as server:
+            server.bind(path)
+            server.listen()
+            with endpoint(root) as client_path, socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                client.connect(client_path)
+                server.accept()[0].close()
+        print("Control socket OK")
+        if agent != "scripted":
+            if not shutil.which(agent):
+                raise RuntimeError(f"Missing {agent} on PATH")
+            sandbox.check(root)
+            print("Agent shell sandbox OK")
+
+
 def main(argv=None, *, run_dir=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="simple-rua", description="Robot agent harness and replay")
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="Check runtime and recording dependencies")
     doctor.add_argument("--env", help="Also load an environment factory")
+    doctor.add_argument("--agent", choices=("scripted", *HARNESSES),
+                        help="Check live control and the selected agent's host requirements without a model call")
     replay = commands.add_parser("replay", help="Serve recorded runs on localhost")
     replay.add_argument("--port", type=int, default=8765)
     replay.add_argument("--root", type=Path, default=Path("output"))
@@ -65,6 +98,11 @@ def main(argv=None, *, run_dir=None):
                 parser.error(f"Missing {program}")
         for name in HARNESSES:
             print(name, "CLI (optional)", shutil.which(name))
+        if args.agent:
+            try:
+                check_agent(args.agent)
+            except (OSError, RuntimeError) as error:
+                parser.error(str(error))
         if args.env:
             print("Environment factory", factory(args.env, None))
         return 0

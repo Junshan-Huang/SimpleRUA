@@ -162,6 +162,15 @@ output/<run>/
 └── result.json    last evaluation, run status and agent exit code
 ```
 
+## Connect a local robot
+
+Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the [Linux requirements](docs/linux.md).
+
+```sh
+simple-rua doctor --agent scripted
+PYTHONPATH="$PWD/examples" simple-rua run --env local_station:make --agent scripted
+```
+
 ## Bring your own benchmark
 
 An environment is a plain Python class. SimpleRUA imports its factory by name, so there is nothing to register and nothing to fork. Here's the interface in outline.
