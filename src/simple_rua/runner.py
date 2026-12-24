@@ -17,6 +17,7 @@ from .agents import HARNESSES, Opening
 from .environment import Environment, Event
 from .recording.capture import Recorder, write_line
 from .recording.requests import export_requests
+from .system import awake, detach, signal_group, steady_timers
 from .tools import sandbox
 from .tools.bridge import Bridge
 
@@ -72,15 +73,12 @@ def collect(proc, trace, agent, log, harness=None, host_timing=False):
 
 def stop_agent(proc, cleanup):
     if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            proc.wait()
+        signal_group(proc, signal.SIGTERM)
     # Keep telemetry receivers alive while the CLI flushes final requests.
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        signal_group(proc, signal.SIGKILL)
         proc.wait()
     finally:
         cleanup.close()
@@ -145,7 +143,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                       goal=spec.goal is not None, metadata=spec.metadata)
     with (trace / "session.jsonl").open("x") as events, (trace / "stderr.log").open("x") as err, \
             Recorder(out, spec) as recorder, ThreadPoolExecutor(1) as pool, termination(stop) as signals, \
-            bridge.serve() as server:
+            bridge.serve() as server, steady_timers(spec.fps):
         try:
             stream = driver.stream(stop, server, recorder, bridge) if driver else env.stream(stop)
             for sample in stream:
@@ -221,6 +219,7 @@ def run_episode(env: Environment, *, output=Path("output"), agent="scripted", po
     """Run a freshly constructed environment. Return the completed run folder."""
     with ExitStack() as cleanup:
         cleanup.callback(env.close)
+        cleanup.enter_context(awake())
         out = run_dir or new_folder(output, env.spec.task_id)
         for name in ("work", "obs", "trace", "video"):
             (out / name).mkdir(mode=0o700)
@@ -243,17 +242,11 @@ def run_episode(env: Environment, *, output=Path("output"), agent="scripted", po
 
 
 def launch_detached(out, argv, session_env=()):
-    """Run the same CLI in a user service without losing environment options."""
-    unit = f"simple-rua-{out.name}"
+    """Run the same CLI after this terminal closes without losing environment options."""
     log = out / "runner.log"
-    env = [f"--setenv={key}" for key in ("PATH", *session_env) if key in os.environ]
-    subprocess.run([
-        "systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}",
-        f"--working-directory={Path.cwd()}", f"--setenv=PYTHONPATH={source_path()}",
-        f"--property=StandardOutput=append:{log}", "--property=StandardError=inherit",
-        *env, sys.executable, "-uB", "-m", "simple_rua.runner", str(out), *argv,
-    ], check=True)
-    print(f"{unit}.service", log, sep="\n", flush=True)
+    job = detach([sys.executable, "-uB", "-m", "simple_rua.runner", str(out), *argv],
+                 unit=f"simple-rua-{out.name}", log=log, pythonpath=source_path(), forward=session_env)
+    print(job, log, sep="\n", flush=True)
 
 
 if __name__ == "__main__":

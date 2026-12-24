@@ -4,7 +4,7 @@ Give this guide to the coding agent on the station computer. Keep local SDKs, ca
 
 ## Try the interface without hardware
 
-Use Python 3.11 or newer on Linux, FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. Set `SIMPLE_RUA` to the checkout's absolute path. Run the following in a new station directory. These commands use synthetic pixels and a software controller. No model, GPU or simulator package is needed.
+Use Linux with Python 3.11 or newer, FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. On a Mac, [install the macOS dependencies](macos.md#install) instead. Set `SIMPLE_RUA` to the checkout's absolute path. Run the following in a new station directory. These commands use synthetic pixels and a software controller. No model, GPU or simulator package is needed.
 
 ```sh
 python3 -m venv .venv
@@ -22,7 +22,7 @@ simple-rua run --env local_station:make --agent scripted --task demo_move \
 
 The first run exposes observations only. The second moves a synthetic marker and checks the returned joint measurement. Inspect the images in `obs/`, the tool and motion events in `trace/session.jsonl`, `video/scene.mp4`, the replay and `result.json`. The default success verdict is unknown. A finished client does not establish task success. Keep the demo's motion policy separate from all hardware code.
 
-For a native agent, run e.g. `simple-rua doctor --agent codex` first. See [Linux requirements and host checks](linux.md) and [agent setup](agents.md).
+For a native agent, run e.g. `simple-rua doctor --agent codex` first. See the host checks for [Linux](linux.md) or [macOS](macos.md) and [agent setup](agents.md).
 
 ## Start with a read-only station
 
@@ -57,6 +57,8 @@ simple-rua render --env station:make --config '{"profile":"desk"}'
 simple-rua run --env station:make --config '{"profile":"desk"}' \
     --agent scripted --policy local_station:inspect_camera
 ```
+
+On a Mac, first [prepare permissions, ports and timing](macos.md#prepare-the-mac-for-a-real-station).
 
 Import and construction must not enable drives, home a robot or send targets. `doctor --env` imports the factory without calling it. Construction reads a preview even for `render`. Set up the devices before calling `super().__init__`. Clean up partial failures in your own opening code. The base class calls `disconnect()` on preview failure and on close. The first streamed frame supplies the actual opening image and state.
 

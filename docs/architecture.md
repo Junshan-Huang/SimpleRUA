@@ -26,7 +26,8 @@ SimpleRUA runs a robot agent, records a continuous camera stream and makes the e
 | [environment.py](../src/simple_rua/environment.py) | The public Python protocol and records passed across it |
 | [real_robot.py](../src/simple_rua/real_robot.py) | Read-only by default. Wraps local sensor and controller calls, emits motion events and matches feedback to exposure times |
 | [runner.py](../src/simple_rua/runner.py) | Start the environment stream before the agent, run one episode, drain workers and finalize the recording |
-| [tools](../src/simple_rua/tools/) | MCP schemas, local control bridge, latest public observation and sandboxed tools |
+| [tools](../src/simple_rua/tools/) | MCP schemas, local control bridge, latest public observation and sandboxed tools. `sandbox.py` is shared, with one backend each for Linux (`landlock.py`) and macOS (`seatbelt.py`) |
+| [system.py](../src/simple_rua/system.py) | The other host differences: socket paths, process groups, detached runs, idle sleep and timers |
 | [agents](../src/simple_rua/agents/) | Launch a [native CLI](agents.md) or a trusted MCP baseline and collect public messages |
 | [recording](../src/simple_rua/recording/) | Clock mapping, RGB encoding, frame index and environment reports |
 | [replay](../src/simple_rua/replay/) | Check timestamps, assemble the timeline, serve the web viewer and export an annotated MP4 |
@@ -39,9 +40,9 @@ The two bundled environments share a Panda implementation. The external example 
 
 ## Connect an environment
 
-For a local robot, follow the [station integration guide](real_robot.md) and [Linux checks](linux.md). The guide starts with a read-only camera probe in a separate directory and covers controller feedback, fault handling and the dual YAM observation layout.
+For a local robot, follow the [station integration guide](real_robot.md) and the checks for [Linux](linux.md) or [macOS](macos.md). The guide starts with a read-only camera probe in a separate directory and covers controller feedback, fault handling and the dual YAM observation layout.
 
-On Linux with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
+On Linux or macOS with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
 
 ```sh
 python -m pip install -e '.[run]'
@@ -49,7 +50,7 @@ PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --config '{"seed
 simple-rua replay
 ```
 
-The default scripted agent reads the camera through MCP, locates three pads and computes its own joint targets. To try Codex, configure its CLI and the Linux sandbox first. Model calls can incur charges.
+The default scripted agent reads the camera through MCP, locates three pads and computes its own joint targets. To try Codex, configure its CLI and check the sandbox with `simple-rua doctor --agent codex` first. Model calls can incur charges.
 
 ```sh
 PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --agent codex --effort medium

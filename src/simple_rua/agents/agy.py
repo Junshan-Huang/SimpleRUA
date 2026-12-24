@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 
 from .base import Harness, Launch, ModelRequest, Opening
 
@@ -67,7 +68,7 @@ class Antigravity(Harness):
             permissions["deny"].remove("read_file(*)")
             settings.write_text(json.dumps(dict(permissions=permissions), indent=2))
             gate = shlex.quote(str(Path(__file__).with_name("agy_permissions.py")))
-            cmd = f"""/usr/bin/python3 -ISB {gate} || echo '{{"decision":"deny"}}'"""
+            cmd = f"""{shlex.quote(sys.executable)} -ISB {gate} || echo '{{"decision":"deny"}}'"""
             hook = dict(matcher=".*", hooks=[dict(type="command", command=cmd, timeout=5)])
             (path.parent / "hooks.json").write_text(json.dumps(dict(robot=dict(PreToolUse=[hook]))))
             paths = [str((self.out / "work" / p).resolve(strict=True)) for p in opening.images]

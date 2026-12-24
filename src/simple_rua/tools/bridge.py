@@ -11,25 +11,22 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from simple_rua.environment import MOTIONS, MotionResult, bridge_call
+from simple_rua.system import short_path
 
 from . import sandbox
 
 
-@contextmanager
 def endpoint(root):
     # Keep AF_UNIX paths short even when the output directory is deeply nested.
-    fd = os.open(Path(root) / "trace", os.O_DIRECTORY)
-    try:
-        yield f"/proc/self/fd/{fd}/robot.sock"
-    finally:
-        os.close(fd)
+    return short_path(Path(root) / "trace", "robot.sock")
 
 
 def request(root, tool, *, _rpc=None, **args):
     sender = dict(rpc_id=str(_rpc), client_pid=os.getpid(), sent_ns=time.monotonic_ns())
-    with socket.socket(socket.AF_UNIX) as s, endpoint(root) as path:
+    with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(95)
-        s.connect(path)
+        with endpoint(root) as path:
+            s.connect(path)
         s.sendall(json.dumps([tool, args, sender], allow_nan=False).encode() + b"\n")
         with s.makefile("rb") as stream:
             reply = json.loads(stream.readline())
@@ -217,7 +214,10 @@ class Bridge:
                 except (BrokenPipeError, ConnectionResetError):
                     bridge.log("tool.disconnected", tool=tool)
 
-        with endpoint(self.root) as path, socketserver.UnixStreamServer(path, Handler) as server:
+        with endpoint(self.root) as path:
+            server = socketserver.UnixStreamServer(path, Handler)
+        path = Path(self.root) / "trace/robot.sock"
+        with server:
             if self.driver:
                 # Keep all simulation and rendering on the caller thread.
                 def propagate(request, address):
@@ -227,7 +227,7 @@ class Bridge:
                 try:
                     yield server
                 finally:
-                    Path(path).unlink()
+                    path.unlink()
                 return
             thread = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
             thread.start()
@@ -239,4 +239,4 @@ class Bridge:
                     self.changed.notify_all()
                 server.shutdown()
                 thread.join()
-                Path(path).unlink()
+                path.unlink()

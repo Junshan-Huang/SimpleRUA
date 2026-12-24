@@ -5,11 +5,14 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from simple_rua import cli
+from simple_rua import cli, system
 from simple_rua.agents import HARNESSES, Harness, Launch, Opening
 from simple_rua.agents.dsh import supports_directory_sync
 from simple_rua.runner import launch_detached
@@ -134,10 +137,51 @@ class NativeAgents(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["agent"], "example")
 
     def test_detach_forwards_names_only(self):
-        with patch.dict(os.environ, DEEPSEEK_API_KEY="private-value"), patch("subprocess.run") as run:
+        with patch.dict(os.environ, DEEPSEEK_API_KEY="private-value"), patch("subprocess.run") as run, \
+                patch.object(system, "DARWIN", False):
             launch_detached(self.out, ["run", "--agent", "dsh"], HARNESSES["dsh"].session_env)
             self.assertIn("--setenv=DEEPSEEK_API_KEY", run.call_args.args[0])
             self.assertNotIn("private-value", str(run.call_args))
+
+    def test_detach_without_systemd(self):
+        code = "import json, os; print(json.dumps(dict(os.environ, SID=os.getsid(0), PID=os.getpid())))"
+        log = self.out / "runner.log"
+        with patch.dict(os.environ, DEEPSEEK_API_KEY="private-value", UNRELATED="hidden"), \
+                patch.object(system, "DARWIN", True), patch("subprocess.Popen", wraps=subprocess.Popen) as start:
+            job = system.detach([sys.executable, "-c", code], unit="simple-rua-test", log=log,
+                                pythonpath="/station", forward=("DEEPSEEK_API_KEY",))
+        self.assertNotIn("private-value", str(start.call_args.args))
+        deadline = time.monotonic() + 10
+        while not log.read_text().endswith("\n") and time.monotonic() < deadline:
+            time.sleep(.02)
+        env = json.loads(log.read_text())
+        self.assertEqual((env["DEEPSEEK_API_KEY"], env["PYTHONPATH"]), ("private-value", "/station"))
+        self.assertNotIn("UNRELATED", env)
+        self.assertEqual(env["SID"], env["PID"])
+        self.assertIn(f"kill -TERM {env['PID']}", job)
+
+    def test_claude_login_on_macos(self):
+        opening = self.opening
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.dict(os.environ, HOME=str(folder)), patch.object(sys, "platform", "darwin"):
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            with ExitStack() as stack:
+                adapter = HARNESSES["claude"](self.out, "test", None, stack=stack)
+                env = adapter.prepare(opening).env
+                link = adapter.home / "Library/Keychains"
+                self.assertEqual(link.readlink(), folder / "Library/Keychains")
+                self.assertEqual(env["HOME"], str(adapter.home))
+                self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+                self.assertTrue(env["USER"])
+            self.assertFalse(link.is_symlink())
+            os.environ["CLAUDE_CONFIG_DIR"] = "/custom"
+            self.assertEqual(HARNESSES["claude"](self.out, "test", None, stack=self.stack)
+                             .prepare(opening).env["CLAUDE_CONFIG_DIR"], "/custom")
+            os.environ["ANTHROPIC_API_KEY"] = "private"
+            (adapter.home / "Library/Keychains").unlink()
+            HARNESSES["claude"](self.out, "test", None, stack=self.stack).prepare(opening)
+            self.assertFalse(link.is_symlink())
 
     def test_dsh_directory_sync(self):
         with patch("os.fsync", side_effect=OSError(22, "Invalid argument")):

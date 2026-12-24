@@ -11,6 +11,10 @@ from pathlib import Path
 from .index import MOTIONS, fmt, prepare
 
 
+# The macOS system fonts share their design and metrics with DejaVu, which is not installed there.
+SANS, MONO = ("Verdana", "Menlo") if sys.platform == "darwin" else ("DejaVu Sans", "DejaVu Sans Mono")
+
+
 def intervals(items, end):
     for i, (a, data) in enumerate(items):
         b = items[i+1][0] if i+1 < len(items) else end
@@ -22,7 +26,7 @@ def subtitles(d, path, count, end):
     """One output frame per source interval, presented at twice the camera rate."""
     fps = d["fps"]
     white, grey, mint, amber, blue = "F5F8FC", "AFC3D6", "54E5C4", "FFC477", "85BCFF"
-    mono = "DejaVu Sans Mono"
+    mono = MONO
     def stamp(n):
         cs = n * 100 // (2 * fps)
         return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
@@ -30,7 +34,7 @@ def subtitles(d, path, count, end):
         return (ms * fps + 999) // 1000
     def bgr(rgb):
         return rgb[4:] + rgb[2:4] + rgb[:2]
-    lines = ["""[Script Info]
+    lines = [f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1920
 PlayResY: 1080
@@ -39,13 +43,13 @@ ScaledBorderAndShadow: yes
 YCbCr Matrix: TV.709
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Base,DejaVu Sans,30,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,4,0,0,0,1
+Style: Base,{SANS},30,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,4,0,0,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
     def line(a, b, text, z=2):
         if a < b:
             lines.append(f"Dialogue: {z},{stamp(a)},{stamp(b)},Base,,0,0,0,,{text}")
-    def label(a, b, x, y, text, size=30, color=white, font="DejaVu Sans", bold=False, align=4):
+    def label(a, b, x, y, text, size=30, color=white, font=SANS, bold=False, align=4):
         safe = str(text).translate(str.maketrans({"\\":"＼", "{":"｛", "}":"｝", "\n":" ", "\r":" "}))
         line(a, b, r"{\an%d\pos(%d,%d)\fn%s\fs%d\b%d\1c&H%s&}%s" %
              (align, x, y, font, size, int(bold), bgr(color), safe))

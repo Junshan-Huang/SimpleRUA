@@ -57,11 +57,11 @@ An environment is one class with `stream`, `execute` and `close`. No registratio
 
 <p align="center">
   <img alt="Python 3.11" src="https://img.shields.io/badge/python-3.11-0d9488">
-  <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-linux%20x86--64-0f172a">
+  <img alt="Linux x86-64 and macOS" src="https://img.shields.io/badge/platform-linux%20x86--64%20%7C%20macOS-0f172a">
   <a href="LICENSE"><img alt="Code license Apache-2.0" src="https://img.shields.io/badge/code%20license-Apache--2.0-0d9488"></a>
 </p>
 
-You don't need a GPU, a simulator or a model account. On Linux x86-64, install FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. Run these commands from the repository root in a Python 3.11 virtual environment.
+You don't need a GPU, a simulator or a model account. On Linux x86-64, install FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. On a Mac, follow the [macOS guide](docs/macos.md). Run these commands from the repository root in a Python 3.11 virtual environment.
 
 ```sh
 pip install -e '.[run]'
@@ -164,7 +164,7 @@ output/<run>/
 
 ## Connect a local robot
 
-Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the [Linux requirements](docs/linux.md).
+Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the requirements for [Linux](docs/linux.md) or [macOS](docs/macos.md).
 
 ```sh
 simple-rua doctor --agent scripted
@@ -243,7 +243,7 @@ With the simulator installed and Codex signed in, run the vanity table demo show
 simple-rua run --env organize_it --task oi_0777 --agent codex
 ```
 
-Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell needs Linux x86-64, a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the shell on your host, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
+Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell works on macOS without setup. On Linux it needs x86-64, a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the shell on your host, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
 
 | Agent | Setup | Opening images |
 |---|---|---|
@@ -264,7 +264,7 @@ simple-rua run --env organize_it --task oi_0777 --agent opencode --model "$OPENC
 simple-rua run --env organize_it --task oi_0777 --agent qwen --model "$QWEN_MODEL"
 ```
 
-Use `--detach` to keep running under user systemd. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
+Use `--detach` to keep running after the terminal closes. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
 
 > [!NOTE]
 > Native agents send images and tool results to the configured model endpoint and may incur charges. Check `trace/` for private data before sharing a run.

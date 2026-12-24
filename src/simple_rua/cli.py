@@ -22,14 +22,13 @@ def check_agent(agent):
     """Probe the host without opening a station or starting a model."""
     import platform
     import socket
+    import subprocess
     from tempfile import TemporaryDirectory
 
     from .tools import sandbox
     from .tools.bridge import endpoint
 
     print("Host", platform.system(), platform.machine(), platform.release())
-    if sys.platform != "linux":
-        raise RuntimeError("Live MCP control uses Linux /proc/self/fd and Unix sockets")
     with TemporaryDirectory() as temp:
         root = Path(temp)
         for name in ("trace", "work", "obs"):
@@ -43,10 +42,28 @@ def check_agent(agent):
                 server.accept()[0].close()
         print("Control socket OK")
         if agent != "scripted":
-            if not shutil.which(agent):
+            path = shutil.which(agent)
+            if not path:
                 raise RuntimeError(f"Missing {agent} on PATH")
+            # A launcher script can outlive its platform binary.
+            cli = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+            if cli.returncode:
+                raise RuntimeError(f"{path} --version failed\n{(cli.stderr or cli.stdout).strip()}")
+            print(agent, cli.stdout.strip())
             sandbox.check(root)
             print("Agent shell sandbox OK")
+
+
+def check_ffmpeg():
+    """The recording itself uses PyAV. Only the annotated MP4 needs these optional features."""
+    import subprocess
+
+    for option, name in (("-filters", "ass"), ("-encoders", "libx264")):
+        listing = subprocess.check_output(["ffmpeg", "-hide_banner", "-v", "error", option], text=True)
+        if name not in (word for line in listing.splitlines() for word in line.split()[1:2]):
+            print(f"Warning: {shutil.which('ffmpeg')} lacks {name}. Runs and the web replay work, but the 2x MP4 "
+                  "export will fail." + (" Homebrew has it in ffmpeg-full." if sys.platform == "darwin" else ""),
+                  file=sys.stderr)
 
 
 def main(argv=None, *, run_dir=None):
@@ -76,7 +93,7 @@ def main(argv=None, *, run_dir=None):
     run.add_argument("--policy", help="Scripted MCP policy as module:function")
     run.add_argument("--model", help="Native CLI model ID")
     run.add_argument("--effort", help="Reasoning effort if the selected CLI supports it")
-    run.add_argument("--detach", action="store_true", help="Run under user systemd")
+    run.add_argument("--detach", action="store_true", help="Keep running after this terminal closes")
     args = parser.parse_args(argv)
     if args.command == "replay":
         from .replay.server import serve
@@ -96,6 +113,7 @@ def main(argv=None, *, run_dir=None):
         for program in ("ffmpeg", "ffprobe"):
             if not shutil.which(program):
                 parser.error(f"Missing {program}")
+        check_ffmpeg()
         for name in HARNESSES:
             print(name, "CLI (optional)", shutil.which(name))
         if args.agent:

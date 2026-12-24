@@ -1,7 +1,9 @@
 import base64
+from getpass import getuser
 import json
 import os
 from pathlib import Path
+import sys
 from uuid import uuid4
 
 from .base import Harness, Launch, Opening, stream_json_events, stream_json_submitted
@@ -132,6 +134,17 @@ class Claude(Harness):
                 if native.get("type") == "result" and native.get("usage"):
                     yield cls.counters(native["usage"])
 
+    def link_keychain(self, env):
+        """macOS keeps the login in the keychain under HOME, and names the entry after an
+        explicit CLAUDE_CONFIG_DIR. Set that only if the user did. Never copy credentials."""
+        env["USER"] = getuser()
+        if "CLAUDE_CONFIG_DIR" in os.environ:
+            env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
+        link = self.home / "Library/Keychains"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(Path.home() / "Library/Keychains")
+        self.stack.callback(link.unlink, missing_ok=True)
+
     def prepare(self, opening: Opening) -> Launch:
         env = self.environment()
         test_url = self.test_url
@@ -145,6 +158,8 @@ class Claude(Harness):
         elif os.environ.get("ANTHROPIC_API_KEY"):
             mode = "--bare"
             env["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
+        elif sys.platform == "darwin":
+            self.link_keychain(env)
         else:
             env["CLAUDE_CONFIG_DIR"] = os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home()/".claude"))
         session = str(uuid4())

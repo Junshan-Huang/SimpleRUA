@@ -187,11 +187,13 @@ class StationTests(unittest.TestCase):
         self.assertEqual(device.stops, 1)
 
     def test_host_check(self):
-        with patch("simple_rua.tools.sandbox.check") as shell, patch("shutil.which", return_value="/bin/cli"):
+        with patch("simple_rua.tools.sandbox.check") as shell, patch("shutil.which", return_value=sys.executable):
             check_agent("scripted")
             shell.assert_not_called()
             check_agent("codex")
             shell.assert_called_once()
+        with patch("shutil.which", return_value="/usr/bin/false"), self.assertRaisesRegex(RuntimeError, "--version"):
+            check_agent("codex")
 
     def test_external_station_cli(self):
         with tempfile.TemporaryDirectory() as folder:
