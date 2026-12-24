@@ -18,7 +18,7 @@ uv venv --python 3.11 .venv
 uv pip install -e '.[run]'
 ```
 
-The shell sandbox was also checked with Homebrew and conda Python. Run SimpleRUA from a virtual environment.
+A conda environment also works. The shell sandbox was checked with uv, conda and Homebrew Python.
 
 ## Check the host
 
@@ -61,7 +61,7 @@ The agent's `run` command gets the same rights and limits on both systems. Each 
 | --- | --- | --- |
 | Files | Landlock. Write `work/`, read `obs/`, `/usr/bin` and `/usr/lib` | Seatbelt. The same, plus `/bin`, locale data and one Python with NumPy and Pillow |
 | Network, sockets, IPC | seccomp allowlist | Seatbelt and denied system calls |
-| Other processes | No signals or `/proc` | No signals, process listing, arguments or environments |
+| Other processes | No signals or `/proc` | No signals outside the sandbox. No process listing, arguments or environments |
 | System services | No sockets to reach them | No Mach services. This covers launchd, the keychain, the clipboard and Apple Events |
 | Devices | `/dev/null` only | `/dev/null` only, no IOKit |
 | Metadata | No chmod, xattrs or timestamps | The same |

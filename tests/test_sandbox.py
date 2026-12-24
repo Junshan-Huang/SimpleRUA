@@ -188,12 +188,30 @@ print("detached")""")
     def test_limits(self):
         for name, code in {
             "32 processes": "import os\nwhile True:\n  try:\n    os.fork() or os.setsid()\n  except OSError: pass",
+            # The supervisor freezes the group first. Members try to wake each other.
+            "32 processes ": """
+import os, signal
+others = []
+while True:
+    try:
+        pid = os.fork()
+        others.append(pid or os.getppid())
+        pid or os.setsid()
+    except OSError:
+        pass
+    for other in others[-8:]:
+        try:
+            os.kill(other, signal.SIGCONT)
+        except OSError:
+            pass""",
             "1 GiB of memory": "import time\nblocks = [b'x' * (400 << 20) for _ in range(4)]\ntime.sleep(20)",
         }.items():
             with self.subTest(name):
-                code, output = self.python(code)
-                self.assertEqual(code, 128 + signal.SIGKILL)
-                self.assertIn(f"limit of {name}", output)
+                marker = f"limited-{os.getpid()}-{len(name)}.py"
+                (self.root / "work" / marker).write_text(code)
+                code, output = self.shell(f"python3 {marker}")
+                self.assertEqual((code, self.running(marker)), (128 + signal.SIGKILL, []), output)
+                self.assertIn(f"limit of {name.strip()}", output)
         code, output = self.python("open('big', 'wb').write(bytes(65 << 20))")
         self.assertIn("File too large", output)
 

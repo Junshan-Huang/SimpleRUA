@@ -34,7 +34,9 @@ PROFILE = """
 (allow file-read-metadata {ancestors})
 (allow file-read* {runtime})
 (deny file-read-data (subpath {installed}))
-(allow file-read* {packages} (subpath {tools}) (subpath {obs}) (subpath {work}))
+; A rule for the exact operation beats file-read*, so name both. Without a virtual environment
+; the packages are inside the denied folder.
+(allow file-read* file-read-data {packages} (subpath {tools}) (subpath {obs}) (subpath {work}))
 (allow file-read-data file-write-data (literal "/dev/null"))
 (allow file-write-data (subpath {work}))
 (allow file-write-unlink (require-all (subpath {work}) (require-not (literal {work}))))
@@ -133,17 +135,37 @@ class Tree:
             return 0  # Exited since the listing.
         return usage[9]  # rusage_info_v0.ri_phys_footprint, after a 16-byte UUID and 7 counters.
 
-    def kill(self):
-        deadline = time.monotonic() + 5
-        while pids := self.members():
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"Cannot stop sandboxed processes {pids}")
+    def stopped(self, pid):
+        short_info, sstop = 13, 4
+        info = (ctypes.c_uint32 * 16)()  # proc_bsdshortinfo, with pbsi_status fourth
+        self.lib.proc_pidinfo(pid, short_info, ctypes.c_uint64(0), info, ctypes.sizeof(info))
+        return info[3] == sstop
+
+    def sweep(self, signum, deadline):
+        """Signal members until three scans in a row find nobody left to signal.
+
+        One empty scan proves nothing. A child forked during the scan is missing from its list.
+        """
+        quiet = 0
+        while quiet < 3 and time.monotonic() < deadline:
+            # Check the state itself. Members may send SIGCONT to each other.
+            pids = [p for p in self.members() if signum == signal.SIGKILL or not self.stopped(p)]
+            quiet = 0 if pids else quiet + 1
             for pid in pids:
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, signum)
                 except (ProcessLookupError, PermissionError):  # Exited, or not reaped yet.
                     pass
             time.sleep(.002)
+        return quiet == 3
+
+    def kill(self):
+        # Freeze first. A frozen process cannot fork but still counts against the process limit,
+        # so a fork bomb runs dry. Killing at once would free places for the survivors to fill.
+        start = time.monotonic()
+        self.sweep(signal.SIGSTOP, start + 3)
+        if not self.sweep(signal.SIGKILL, start + 6):
+            raise RuntimeError(f"Cannot stop sandboxed processes {self.members()}")
 
 
 def restrict(work, obs, *packages):
