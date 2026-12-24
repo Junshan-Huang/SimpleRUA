@@ -14,6 +14,7 @@ import numpy as np
 from simple_rua.cli import check_agent
 from simple_rua.environment import Frame
 from simple_rua.real_robot import MotionStalled, RealRobotEnvironment
+from simple_rua.system import steady_timers
 from simple_rua.tools.bridge import Bridge
 
 
@@ -64,6 +65,7 @@ class Device(RealRobotEnvironment):
 class StationTests(unittest.TestCase):
     def start(self, device):
         self.addCleanup(device.close)
+        self.enterContext(steady_timers(device.spec.fps))  # As the runner does.
         stop = Event()
         samples = device.stream(stop)
         self.addCleanup(samples.close)

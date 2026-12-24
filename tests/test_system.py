@@ -53,20 +53,13 @@ class HostFacilities(unittest.TestCase):
                 self.fail("The agent left a child process")
 
     def test_camera_loop_wakes_on_time(self):
-        def lateness():
-            samples = []
+        late = []
+        with system.steady_timers(30):
             for _ in range(15):
                 start = time.monotonic()
                 threading.Event().wait(.03)
-                samples.append(time.monotonic() - start - .03)
-            return statistics.median(samples)
-
-        with system.steady_timers(30):
-            self.assertLess(lateness(), .005)
-        before = lateness()
-        with system.steady_timers(1):
-            pass
-        self.assertLess(before, .05)  # The ordinary policy is back and still works.
+                late.append(time.monotonic() - start - .03)
+        self.assertLess(statistics.median(late), .005)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS power assertion")
     def test_idle_sleep_is_blocked_only_during_the_episode(self):

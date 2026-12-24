@@ -2,7 +2,7 @@
 
 macOS runs the same runner, MCP tools, recorder, replay and agent adapters as Linux. Only two places differ. [system.py](../src/simple_rua/system.py) holds the small host facilities. The command sandbox has one backend per system, [seatbelt.py](../src/simple_rua/tools/seatbelt.py) for macOS and [landlock.py](../src/simple_rua/tools/landlock.py) for Linux.
 
-This was tested on macOS 27 with Apple silicon. It uses no architecture-specific code, but Intel Macs and older releases are untested. The bundled Panda tasks still need Linux with an NVIDIA GPU.
+This was tested on macOS 27 with Apple silicon, and CI runs the test suite on macOS 26. It uses no architecture-specific code, but Intel Macs and older releases are untested. The bundled Panda tasks still need Linux with an NVIDIA GPU.
 
 ## Install
 
