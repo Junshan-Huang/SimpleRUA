@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from simple_rua import runner
 from simple_rua.agents.codex import codex_command
 from simple_rua.environment import Evaluation, Event, Frame, MotionResult
 from simple_rua.recording.capture import Recorder
@@ -322,6 +323,11 @@ class EnvironmentTests(unittest.TestCase):
             session(None, None, events, lambda ns: ns)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_runs_started_in_the_same_second_get_their_own_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folders = [runner.new_folder(folder, "same task") for _ in range(4)]
+            self.assertEqual(len({p for p in folders if p.is_dir()}), 4)
+
     def test_environment_timeout_is_distinct_from_success(self):
         from examples.planar_arm import make
         with tempfile.TemporaryDirectory() as folder:

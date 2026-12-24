@@ -164,12 +164,18 @@ output/<run>/
 
 ## Connect a local robot
 
-Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the requirements for [Linux](docs/linux.md) or [macOS](docs/macos.md).
+Open a coding agent on the computer that is wired to the robot and give it this task.
+
+> Read docs/real_robot.md and connect my robot arm to SimpleRUA. Follow its order of work.
+
+The agent copies a [tested template](examples/arm_station.py) into your own directory, writes the driver and starts read-only. It asks you before the first motion. Then you give the robot tasks in plain language.
 
 ```sh
-simple-rua doctor --agent scripted
-PYTHONPATH="$PWD/examples" simple-rua run --env local_station:make --agent scripted
+simple-rua run --env station:make --agent claude --model sonnet \
+    --config '{"device":"hardware","motion":true,"instruction":"Point the gripper at the red block."}'
 ```
+
+The [integration guide](docs/real_robot.md) explains each step and runs without hardware too. Check the requirements for [Linux](docs/linux.md) or [macOS](docs/macos.md). The same MCP client, recording and replay work as in simulation.
 
 ## Bring your own benchmark
 

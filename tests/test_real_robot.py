@@ -213,3 +213,73 @@ class StationTests(unittest.TestCase):
             self.assertTrue((run / "obs/step-001.png").is_file())
             replay = json.loads((run / "video/replay/index.json").read_text())
             self.assertEqual(replay["motions"][0]["status"], "completed")
+
+
+class ArmTemplate(unittest.TestCase):
+    """Station authors copy examples/arm_station.py, so its safety logic is tested here."""
+
+    def setUp(self):
+        self.enterContext(patch.object(sys, "path", [str(Path(__file__).parents[1] / "examples"), *sys.path]))
+        import arm_station
+        self.module = arm_station
+        self.enterContext(patch.object(arm_station, "SPEED", 2.))
+
+    def start(self):
+        station = self.module.make(motion=True)
+        stop, ready = Event(), Event()
+
+        def pump():
+            with steady_timers(station.spec.fps):
+                for _ in station.stream(stop):
+                    ready.set()
+
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(station.close)
+        self.addCleanup(pool.shutdown)
+        self.addCleanup(stop.set)
+        pool.submit(pump)
+        self.assertTrue(ready.wait(2))
+        return station, stop
+
+    def test_read_only_by_default(self):
+        station = self.module.make(instruction="Touch the red block")
+        self.addCleanup(station.close)
+        self.assertEqual((station.spec.tools, station.spec.instruction), ((), "Touch the red block"))
+        with self.assertRaises(ValueError):
+            self.module.make(motion="yes")
+        with self.assertRaises(ImportError):  # Hardware needs the author's own driver.
+            self.module.make(device="hardware")
+
+    def test_motion_and_rejection(self):
+        station, _ = self.start()
+        result = station.execute("move_j", {"points": [[.2, 0., -.2], [.1, .1, .1]]})
+        self.assertEqual((result.motion, result.waypoint), ("completed", 2))
+        self.assertLess(station.error([.1, .1, .1]), self.module.TOLERANCE)
+        with patch.object(station.device, "start_move") as send:
+            for points in ([[1.1, 0., 0.]], [[0., 0.]], [[1., 1., 1.], [-1., -1., -1.]] * 20):
+                with self.assertRaises(ValueError):
+                    station.execute("move_j", {"points": points})
+        send.assert_not_called()
+
+    def test_stall_follows_a_confirmed_halt(self):
+        station, _ = self.start()
+        with patch.object(station.device, "start_move"), patch.object(station.device, "halt") as halt:
+            result = station.execute("move_j", {"points": [[.1, 0., 0.]]})
+        self.assertEqual((result.motion, result.waypoint), ("stalled", 1))
+        halt.assert_called()
+
+    def test_stop_holds_position(self):
+        station, stop = self.start()
+        with patch.object(self.module, "SPEED", .2), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(station.execute, "move_j", {"points": [[1., 0., 0.]]})
+            while station.device.read_joints()[0] < .02 and not future.done():
+                stop.wait(.01)
+            stop.set()
+            with self.assertRaisesRegex(RuntimeError, "Station fault"):
+                future.result(timeout=5)
+        held = station.device.read_joints()
+        Event().wait(.1)
+        self.assertEqual(station.device.read_joints(), held)
+        self.assertLess(held[0], .5)
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):  # No later command may start.
+            station.move_j([[0., 0., 0.]])

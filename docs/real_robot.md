@@ -2,65 +2,73 @@
 
 Give this guide to the coding agent on the station computer. Keep local SDKs, calibration and hardware code in a separate directory. The task agent uses the same MCP calls as a simulated task. SimpleRUA handles sampling, command dispatch, feedback, video and replay. The station owns device timing, interlocks, path validation, measured completion and fault handling.
 
-## Try the interface without hardware
+## Order of work
 
-Use Linux with Python 3.11 or newer, FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. On a Mac, [install the macOS dependencies](macos.md#install) instead. Set `SIMPLE_RUA` to the checkout's absolute path. Run the following in a new station directory. These commands use synthetic pixels and a software controller. No model, GPU or simulator package is needed.
+These steps are for the coding agent that builds the station. Steps 1 to 4 never move the robot. Step 5 needs a person.
+
+1. **Ask once.** Find out what you can from the computer first, for example USB devices, serial ports and network interfaces. Then ask for everything still missing in one message: the arm and gripper model, how it is connected, which cameras to use, what is near the arm, and where the emergency stop is.
+2. **Check the SDK before writing code.** Confirm that the vendor SDK runs on this system, architecture and Python version. On a Mac, read [ports, permissions and timing](macos.md#prepare-the-mac-for-a-real-station) first. If the arm cannot be driven from this computer, say so and stop. Do not substitute a simulation.
+3. **Run the template without hardware**, as shown below.
+4. **Connect read-only.** Write the driver and run it with motion off. Read the SDK source or manual to see what connecting does. Some SDKs enable the motors, home the arm or change a mode on connect. If yours does, treat it as motion and ask first. Compare the image, joint order, signs and units with the real arm. Ask the person to confirm them.
+5. **Stop and ask before the first motion.** Show the person the limits, the speed and the exact command. Continue only after they reply that the workspace is clear and that they are at the emergency stop. An earlier request to connect or control the arm is not this confirmation. Nudge one joint, then interrupt a slow move with Ctrl-C and check that the arm holds.
+6. **Hand over.** Give the person the command that [runs a task](#give-the-robot-a-task), and say what was tested on the double, read-only and in motion.
+
+## Run the template without hardware
+
+Install FFmpeg first, for [Linux](linux.md) or [macOS](macos.md#install). Use Python 3.11 or 3.12. The `python3` that comes with macOS is 3.9 and does not work. Set `SIMPLE_RUA` to the checkout's absolute path and run the following in a new station directory. No model, GPU or simulator package is needed.
 
 ```sh
-python3 -m venv .venv
+uv venv --python 3.11 --seed .venv      # or: python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install "${SIMPLE_RUA}[run]"
-cp "$SIMPLE_RUA/examples/local_station.py" .
+cp "$SIMPLE_RUA/examples/arm_station.py" station.py
 export PYTHONPATH="$PWD"
 
-simple-rua doctor --agent scripted --env local_station:make
-simple-rua render --env local_station:make --task preview
-simple-rua run --env local_station:make --agent scripted
-simple-rua run --env local_station:make --agent scripted --task demo_move \
-    --config '{"motion":true}' --policy local_station:demo_move
+simple-rua doctor --agent scripted --env station:make
+simple-rua run --env station:make
+simple-rua run --env station:make --config '{"motion":true}' --policy station:nudge
 ```
 
-The first run exposes observations only. The second moves a synthetic marker and checks the returned joint measurement. Inspect the images in `obs/`, the tool and motion events in `trace/session.jsonl`, `video/scene.mp4`, the replay and `result.json`. The default success verdict is unknown. A finished client does not establish task success. Keep the demo's motion policy separate from all hardware code.
+[arm_station.py](../examples/arm_station.py) drives a software arm and camera until you configure otherwise. The first run only observes. The second moves one joint by 0.05 rad and back, and checks the measurement. Inspect the images in `obs/`, the tool and motion events in `trace/session.jsonl`, the replay and `result.json`. The default success verdict is unknown. A finished client does not establish task success.
 
-For a native agent, run e.g. `simple-rua doctor --agent codex` first. See the host checks for [Linux](linux.md) or [macOS](macos.md) and [agent setup](agents.md).
+## Connect the hardware
 
-## Start with a read-only station
+Write `my_arm.py` next to `station.py`. Its `open_arm()` returns one object with the five methods of `Double` in the template. Only the [base class](../src/simple_rua/real_robot.py) and its hooks are part of SimpleRUA. Change the template freely, for example to add a gripper or a second camera.
 
-Save this as `station.py` next to `local_station.py`. Implement `my_devices.open_sensors` locally. The returned object in this example provides the station description, rate, synchronized sensor reads and cleanup. Only the [base class](../src/simple_rua/real_robot.py) and its hooks are part of SimpleRUA.
+| Method | Contract |
+| --- | --- |
+| `read_joints()` | Measured positions in radians, base to tip. Never the last command |
+| `read_image()` | The newest RGB frame and its exposure time in the `time.monotonic_ns()` clock |
+| `start_move(target, speed)` | Begin one move and return at once. If the SDK only streams targets, interpolate in your own thread |
+| `halt()` | Stop and hold the position. Works from another thread at any time |
+| `close()` | Release the devices. An arm without brakes can fall when its motors turn off. Ask the person how to park it |
 
-```python
-from simple_rua.real_robot import RealRobotEnvironment
-
-
-class Station(RealRobotEnvironment):
-    def __init__(self, task_id, sensors):
-        self.sensors = sensors
-        super().__init__(task_id, robot=sensors.description, fps=sensors.fps,
-                         instruction="Inspect the camera and robot state.", tools=())
-
-    def capture(self):
-        rgb, state, exposure_ns = self.sensors.read_pair(timeout_s=1)
-        return rgb, state, exposure_ns
-
-    def disconnect(self):
-        self.sensors.close()
-
-
-def make(task_id=None, *, profile="desk"):
-    from my_devices import open_sensors
-    return Station(task_id or "camera_check", open_sensors(profile))
-```
+Set `LIMITS`, `SPEED`, `TOLERANCE` and `FPS` in `station.py`. Use the joint names from the arm's manual, and use names rather than numbers in tasks. An agent can take "joint 1" for the first or the second joint. Take the limits from the manual, then narrow them to the free workspace. The template checks joint limits only. It does not know about the table, the cameras or self-collision.
 
 ```sh
+# Read-only. Motion stays off without "motion":true.
 simple-rua doctor --env station:make --agent scripted
-simple-rua render --env station:make --config '{"profile":"desk"}'
-simple-rua run --env station:make --config '{"profile":"desk"}' \
-    --agent scripted --policy local_station:inspect_camera
+simple-rua render --env station:make --config '{"device":"hardware"}'
+simple-rua run --env station:make --config '{"device":"hardware"}'
+
+# After step 5 of the order of work.
+simple-rua run --env station:make --config '{"device":"hardware","motion":true}' --policy station:nudge
 ```
 
-On a Mac, first [prepare permissions, ports and timing](macos.md#prepare-the-mac-for-a-real-station).
+Import must not touch a device. `doctor --env` imports the factory without calling it. Construction reads a preview even for `render`. Open the devices before calling `super().__init__` and clean up partial failures in your own opening code. The base class calls `disconnect()` on preview failure and on close. The first streamed frame supplies the actual opening image and state.
 
-Import and construction must not enable drives, home a robot or send targets. `doctor --env` imports the factory without calling it. Construction reads a preview even for `render`. Set up the devices before calling `super().__init__`. Clean up partial failures in your own opening code. The base class calls `disconnect()` on preview failure and on close. The first streamed frame supplies the actual opening image and state.
+## Give the robot a task
+
+Check the agent once with `simple-rua doctor --agent claude`. The [other agents](agents.md) work the same way. `--model` is optional only for Codex. Camera images go to the agent's model provider. Check first whether they may.
+
+```sh
+simple-rua run --env station:make --agent claude --model sonnet \
+    --config '{"device":"hardware","motion":true,"instruction":"Point the gripper at the red block."}'
+```
+
+One run is one task. Pass the task as `instruction`. The run ends when the agent finishes, and there is no way to send it another message. For the next task start another run, which begins from the pose where the arm stopped. Ctrl-C ends a run and calls `stop()`. Keep the emergency stop within reach during every run.
+
+The agent controls joints directly. It does not know your arm's kinematics unless you publish them. For tasks that need positions in space, add `solve_ik` or `move_l` from the table below and describe the coordinate frame in `robot`.
 
 ### Camera and telemetry
 
@@ -74,7 +82,7 @@ Import and construction must not enable drives, home a robot or send targets. `d
 
 Keep servo control, limits, watchdogs and emergency stopping independent of the task agent and Python recorder. The station integrator must verify protective measures for the application. See the [OSHA robot systems guide, sections VII–VIII](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4). A software timeout or `stop()` call cannot guarantee a physical stop.
 
-Leave tools empty during sensor commissioning. Enable only implemented tools on the station side, for example `tools=("move_j", "solve_ik")`. Never let a model enable motion through tool arguments. Use a separate offline controller double before live testing.
+The template implements this contract for `move_j`. Leave tools empty during sensor commissioning. Enable only implemented tools on the station side, for example `tools=("move_j", "solve_ik")`. Never let a model enable motion through tool arguments. Use a separate offline controller double before live testing.
 
 | Station hook | Contract |
 | --- | --- |
@@ -101,5 +109,5 @@ Provide the station directory, dependencies, calibration IDs, exact commands, en
 
 1. Verify preview, fresh synchronized readings, axes, colour, joint signs and cleanup with motion disabled.
 2. On a controller double, verify invalid commands send nothing, a stall skips later commands, and camera loss, controller loss, timeouts and cancellation interrupt active calls without retry.
-3. Under the site's commissioning procedure, check motion direction, gripper behaviour, single-arm holds, synchronization, stopping and feedback after completion. Review the timeline and recording.
+3. With a person at the emergency stop, check motion direction, gripper behaviour, single-arm holds, synchronization, stopping and feedback after completion. Review the timeline and recording.
 4. Once validated, keep the same `--env station:make` and select a native agent instead of the scripted probe. Check whether the camera images can be shared with its provider first.

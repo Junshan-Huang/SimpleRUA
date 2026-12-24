@@ -98,13 +98,7 @@ pmset -g | grep lowpowermode           # 0 is off
 
 **Sleep.** SimpleRUA prevents idle sleep during an episode. Closing the lid or choosing Sleep still suspends the Mac, and with it every software watchdog. The robot needs its own watchdog and emergency stop.
 
-**First session.** Use this order. Stop at the first problem.
-
-1. `simple-rua doctor --env station:make --agent scripted`, with the robot unpowered.
-2. `simple-rua render`, then a scripted run with `tools=()`. Check image colour, axes, joint signs and timestamps.
-3. Compare `timing_ms.frame_interval` in `video/replay/index.json` with the configured rate.
-4. Test motion on a controller double, including cancellation and an unplugged camera.
-5. Enable one motion tool on the real controller under the site's commissioning procedure. Use a native agent last.
+**Order.** Follow the [order of work](real_robot.md#order-of-work). After the read-only run, also compare `timing_ms.frame_interval` in `video/replay/index.json` with the configured rate.
 
 ## Troubleshooting
 

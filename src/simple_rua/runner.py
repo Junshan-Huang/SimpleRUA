@@ -1,4 +1,5 @@
 """Supervise one environment, one agent session and their shared timeline."""
+import itertools
 import json
 import os
 import re
@@ -24,9 +25,13 @@ from .tools.bridge import Bridge
 
 def new_folder(output, label):
     slug = re.sub(r"[^\w-]", "-", label)
-    out = Path(output).resolve() / (datetime.now().strftime("%y%m%d-%H%M%S-") + slug)
-    out.mkdir(parents=True, mode=0o700)
-    return out
+    out = first = Path(output).resolve() / (datetime.now().strftime("%y%m%d-%H%M%S-") + slug)
+    for count in itertools.count(2):  # Another command may have started in the same second.
+        try:
+            out.mkdir(parents=True, mode=0o700)
+            return out
+        except FileExistsError:
+            out = first.with_name(f"{first.name}-{count}")
 
 
 def save_images(spec, dest, keys=("start", "goal")):
