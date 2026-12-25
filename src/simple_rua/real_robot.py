@@ -8,7 +8,7 @@ import math
 import threading
 import time
 
-from .environment import MOTIONS, Evaluation, Event, Frame, MotionResult, TaskSpec
+from .environment import KINEMATICS, MOTIONS, Evaluation, Event, Frame, MotionResult, TaskSpec
 
 
 class MotionStalled(Exception):
@@ -43,7 +43,7 @@ class RealRobotEnvironment:
             self._max_age = 3_000_000_000 // fps
             tools = tuple(tools)
             for name in tools:
-                if name not in (*MOTIONS, "solve_ik") or not callable(getattr(self, name, None)):
+                if name not in (*MOTIONS, *KINEMATICS) or not callable(getattr(self, name, None)):
                     raise ValueError(f"Unsupported or missing tool: {name}")
             if set(tools).intersection(MOTIONS):
                 if not 0 < motion_timeout_s <= 90:
@@ -124,7 +124,10 @@ class RealRobotEnvironment:
                         if not moving:
                             self._result = MotionResult(step, tick, event.data["motion"],
                                                         event.data["waypoint"], event.data["detail"])
-                    self._last = Frame(tick, rgb, state, report, step, moving, mono_ns=stamp, wall_ns=wall)
+                    gap = state.get("width")
+                    self._last = Frame(tick, rgb, state, report, step, moving,
+                                       gripper_gap_m=float(gap) if isinstance(gap, (int, float)) else None,
+                                       mono_ns=stamp, wall_ns=wall)
                     self._cv.notify_all()
                 yield from events
                 yield self._last
@@ -194,8 +197,8 @@ class RealRobotEnvironment:
                 return deepcopy(self._last.state)
             if tool not in self.spec.tools:
                 raise ValueError(f"Unavailable tool: {tool}")
-        if tool == "solve_ik":
-            return self.solve_ik(**arguments)
+        if tool in KINEMATICS:
+            return getattr(self, tool)(**arguments)
         self._validate(tool, arguments)
         with self._cv:
             self._ready()

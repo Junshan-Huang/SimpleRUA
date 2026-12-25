@@ -60,7 +60,7 @@ class Bridge:
             self.allowed.add("observe_goal")
         if shell:
             self.allowed.add("run")
-        else:
+        if not shell or env.spec.metadata.get("backend") == "real_robot":
             self.allowed.add("get_robot_state")
         self.changed = threading.Condition()
         self.max_age = 3_000_000_000 // env.spec.fps

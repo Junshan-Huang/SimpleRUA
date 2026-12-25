@@ -37,6 +37,9 @@ class Device(RealRobotEnvironment):
     def solve_ik(self, *, arm, **pose):
         return {"arm": arm, "joints": [.5]}
 
+    def solve_fk(self, joints):
+        return {"xyz": [*joints, 0.]}
+
     def validate_motion(self, tool, arguments):
         for point in arguments["points"]:
             if len(point) != 2 or not all(0 <= q <= 1 for q in point):
@@ -92,6 +95,27 @@ class StationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "RGB"):
                 Device()
             release.assert_called_once()
+
+    def test_station_kinematics_and_native_state(self):
+        import asyncio
+        from simple_rua.tools.robot import create_server
+
+        device = Device(tools=("solve_fk", "solve_ik"))
+        self.start(device)
+        for shell in (False, True):
+            bridge = Bridge(Path("."), device, lambda *a, **k: None, shell=shell)
+            self.assertTrue({"get_robot_state", "solve_fk", "solve_ik"} <= bridge.allowed)
+            self.assertFalse({"execute", "move_j", "gripper"} & bridge.allowed)
+            self.assertEqual(bridge.call("get_robot_state", {})["data"], {"joints": [0., 0.]})
+            self.assertEqual(bridge.call("solve_fk", {"joints": [.2, .3]})["data"], {"xyz": [.2, .3, 0.]})
+        server = create_server(Path("."), bridge.allowed)
+        schemas = {t.name: t.inputSchema for t in asyncio.run(server.list_tools())}
+        self.assertEqual(schemas["solve_fk"]["required"], ["joints"])
+        self.assertIn("seed", schemas["solve_ik"]["properties"])
+        self.assertNotIn("seed", schemas["solve_ik"]["required"])
+        self.assertFalse(device.calls)
+        with patch.object(Device, "solve_fk", None), self.assertRaisesRegex(ValueError, "solve_fk"):
+            Device(tools=("solve_fk",))
 
     def test_validation_before_actuation(self):
         device = Device()

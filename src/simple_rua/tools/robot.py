@@ -64,14 +64,25 @@ def create_server(root, tools):
         return request(root, "get_robot_spec")["data"]
 
     def get_robot_state() -> dict:
-        """Read current robot measurements without an image (scripted policies)."""
+        """Read current robot measurements without an image."""
         return request(root, "get_robot_state")["data"]
 
+    def solve_fk(joints: list[float]) -> dict:
+        """Compute the TCP pose for arm joints in specification order, excluding the gripper. No motion."""
+        return request(root, "solve_fk", joints=joints)["data"]
+
     def solve_ik(x: float, y: float, z: float, yaw: float | None = None,
-                 quat_wxyz: list[float] | None = None, arm: Literal["left", "right"] | None = None) -> dict:
-        """Solve a TCP pose without moving. Use yaw degrees or [qw,qx,qy,qz]. Select arm for dual YAM."""
-        side = {} if arm is None else {"arm": arm}
-        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz, **side)["data"]
+                 quat_wxyz: list[float] | None = None, arm: Literal["left", "right"] | None = None,
+                 seed: list[float] | None = None) -> dict:
+        """Solve a TCP pose without moving. Use yaw degrees or [qw,qx,qy,qz]. Select arm for dual YAM.
+        For stations with solve_fk, seed may specify starting arm joints excluding the gripper.
+        """
+        options = {} if arm is None else {"arm": arm}
+        if seed is not None:
+            if "solve_fk" not in tools:
+                raise ValueError("This station does not support an IK seed")
+            options["seed"] = seed
+        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz, **options)["data"]
 
     def move_j(points: list[list[float]]) -> CallToolResult:
         """Interpolate absolute joint waypoints using the layout in get_robot_spec. Returns final state and RGB."""
@@ -96,7 +107,7 @@ def create_server(root, tools):
         """
         return observation("execute", actions=[a.model_dump() for a in actions])
 
-    for func in (run, view_image, observe, observe_goal, get_robot_spec, get_robot_state, solve_ik,
+    for func in (run, view_image, observe, observe_goal, get_robot_spec, get_robot_state, solve_fk, solve_ik,
                  move_j, move_l, move_xyzyaw, gripper, execute):
         if func.__name__ in tools:
             server.add_tool(func)

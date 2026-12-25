@@ -29,6 +29,7 @@ if sys.platform == "win32" and time.get_clock_info("monotonic").implementation =
 bridge_call = ContextVar("bridge_call", default=None)  # Private, never part of tool arguments.
 
 MOTIONS = ("move_j", "move_l", "move_xyzyaw", "gripper")
+KINEMATICS = ("solve_fk", "solve_ik")
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class TaskSpec:
             raise ValueError("Expected task_id and a positive fps")
         if not (self.instruction or "").strip() and self.goal is None:
             raise ValueError("Expected an instruction or a goal image")
-        unknown = set(self.tools) - {*MOTIONS, "solve_ik"}
+        unknown = set(self.tools) - {*MOTIONS, *KINEMATICS}
         if unknown:
             raise ValueError(f"Unsupported robot tools: {sorted(unknown)}")
         for image in (self.start,) if self.goal is None else (self.start, self.goal):
