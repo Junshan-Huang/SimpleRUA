@@ -95,6 +95,7 @@ def main(argv=None, *, run_dir=None):
     run.add_argument("--model", help="Native CLI model ID")
     run.add_argument("--effort", help="Reasoning effort if the selected CLI supports it")
     run.add_argument("--detach", action="store_true", help="Run in the background")
+    run.add_argument("--live", action="store_true", help="Serve a web page that shows this run as it happens")
     args = parser.parse_args(argv)
     if args.command == "replay":
         from .replay.server import serve
@@ -125,7 +126,7 @@ def main(argv=None, *, run_dir=None):
             print("Environment factory", factory(args.env, None))
         return 0
 
-    from .runner import launch_detached, new_folder, run_episode, save_images
+    from .runner import EpisodeInterrupted, launch_detached, new_folder, run_episode, save_images
     if args.task and args.task_id:
         parser.error("Specify the task once")
     if not isinstance(args.config, dict):
@@ -154,8 +155,12 @@ def main(argv=None, *, run_dir=None):
         with closing(env):
             save_images(env.spec, new_folder(args.output, env.spec.task_id))
         return 0
-    run_episode(env, output=args.output, agent=args.agent, policy=args.policy, model=args.model,
-                effort=args.effort, run_dir=run_dir)
+    try:
+        run_episode(env, output=args.output, agent=args.agent, policy=args.policy, model=args.model,
+                    effort=args.effort, run_dir=run_dir, live=args.live)
+    except EpisodeInterrupted as exc:
+        print(exc, file=sys.stderr)
+        return 128 + exc.signum
     return 0
 
 

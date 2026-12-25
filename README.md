@@ -155,6 +155,18 @@ Set `RUN` to the run directory printed by the CLI.
 tail -f "$RUN/trace/metrics.jsonl"    # live score, step and task time as JSON lines
 ```
 
+## Watch a run live
+
+Add `--live` to print a local URL for just this episode. The server exits after export. With `--detach`, the URL appears in `runner.log`.
+
+```sh
+PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --live
+```
+
+For short tasks, run `simple-rua replay` (or `.\rua.cmd replay` on Windows) in a separate terminal first. Open [Live view](http://127.0.0.1:8765/live) and leave it open while you launch runs in the same output directory. The page follows the newest recording automatically. Use `replay --root DIR` to match a custom `run --output DIR`.
+
+The page uses the exported video's layout and follows the camera, public agent messages, tool calls, motion feedback and scores. It reads the growing recording with a short delay. There are no playback or robot controls. Use a browser with H.264 Media Source support. `WAIT` indicates missing or stale data and `END` marks the final recording. Use the controller to check the actual robot state.
+
 ## Replay every run
 
 <p align="center">
@@ -176,14 +188,14 @@ output/<run>/
 
 ## Connect a local robot
 
-Use the [real robot deployment guide](docs/real_robot.md) for **one arm, one parallel gripper and one fixed external RGB camera**. Keep this station's controller, adapter, calibration data and test runs together under `robots/<robot_name>/`. Git ignores `robots/` by default.
+Follow the [deployment guide](docs/real_robot.md) for one arm, one parallel gripper and one fixed external RGB camera. Keep the adapter, calibration and test history in `robots/<robot_name>/`, ignored by Git.
 
-**The user must be on site throughout development and testing.** Agree once on supervision and the emergency procedure before starting. Ask the user to power up the arm, put it in a safe starting pose and fully open the empty gripper. Confirm the model, tool, camera and live connection. Announce every hardware test and planned command before issuing it. Routine checks need no further approval. Ask separately before any deliberate drive disable.
+**Use the user's existing confirmation and follow their instructions.** The user monitors the arm on site and can stop it at any time. Announce hardware commands and proceed. The integration agent handles implementation, testing, repairs and [handover](docs/real_robot.md#5-verify-and-hand-over).
 
-1. **Develop with live read-only access.** Read the arm and camera while implementing the connector. Test actuator commands offline. The [state](docs/real_robot.md#24-get_robot_state) reports arm joints, the vendor TCP pose and measured finger gap. The [station API](docs/real_robot.md#2-station-api) specifies agent-callable FK and IK, including an optional IK seed.
-2. **Calibrate and test under supervision.** Announce the transition. Offer a four-corner XY workspace for task guidance. Always record three top-down table contacts. The user pauses for about one second at each point and tells the integration agent when each recording is finished. The agent extracts the points, publishes the lowest contact height and one measured TCP contact pose, then runs and verifies the hardware tests.
+1. Implement the [station API](docs/real_robot.md#2-station-api) with live read-only access. Check the [measured state](docs/real_robot.md#24-get_robot_state) and test motion code offline.
+2. Run the optional four-corner workspace and required three-touch table calibration separately. Take one reply per recording, then run the hardware tests. The user judges clearance during supervised `check` runs. SimpleRUA adds self-collision prediction in autonomous `work` runs.
 
-After [acceptance](docs/real_robot.md#5-verify-and-hand-over), report readiness and wait for a task. The user can ask from any directory. The integration agent enters the chosen SimpleRUA checkout, follows `robots/<robot_name>/README.md` and starts a fresh task agent for each request.
+Report readiness. When the user gives a task, enter the requested checkout and launch a fresh agent with the station’s documented command.
 
 ## Bring your own benchmark
 

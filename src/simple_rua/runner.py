@@ -21,6 +21,14 @@ from .tools import sandbox
 from .tools.bridge import Bridge
 
 
+class EpisodeInterrupted(InterruptedError):
+    """The runner received a signal and finalized its partial recording."""
+
+    def __init__(self, signum, out):
+        super().__init__(f"Episode interrupted. Partial replay saved in {out}")
+        self.signum = signum
+
+
 def new_folder(output, label):
     slug = re.sub(r"[^\w-]", "-", label)
     out = Path(output).resolve() / (datetime.now().strftime("%y%m%d-%H%M%S-") + slug)
@@ -130,7 +138,10 @@ def termination(stop):
         stop.set()
 
     if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        caught = [signal.SIGTERM, signal.SIGINT]
+        if hasattr(signal, "SIGBREAK"):
+            caught.append(signal.SIGBREAK)
+        for signum in caught:
             previous[signum] = signal.signal(signum, interrupt)
     try:
         yield received
@@ -238,7 +249,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
             status = "agent_error"
         log("agent.exit", source=agent, code=code, status=status)
         (trace / "exit.json").write_text(json.dumps(dict(wall_ns=time.time_ns(), code=code, status=status)))
-        result = recorder.finish(status, code)
+        result = recorder.finish(status, code, signum=signals[0] if signals else None)
         if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
             usage = export_requests(harness, trace, trace, proc.pid)
             complete = usage["by_status"].get("completed", 0)
@@ -249,13 +260,16 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
 
 
 def run_episode(env: Environment, *, output=Path("output"), agent="scripted", policy=None,
-                model=None, effort=None, run_dir=None):
+                model=None, effort=None, run_dir=None, live=False):
     """Run a freshly constructed environment. Return the completed run folder."""
-    with ExitStack() as cleanup:
+    with ExitStack() as services, ExitStack() as cleanup:
         cleanup.callback(env.close)
         out = run_dir or new_folder(output, env.spec.task_id)
         for name in ("work", "obs", "trace", "video"):
             (out / name).mkdir(mode=0o700)
+        if live:
+            from .replay.live import viewer
+            services.enter_context(viewer(out))
         save_images(env.spec, out / "obs", keys=("goal",))
         harness = None
         if agent != "scripted":
@@ -265,12 +279,14 @@ def run_episode(env: Environment, *, output=Path("output"), agent="scripted", po
                 raise ValueError("policy requires the scripted agent")
             harness = HARNESSES[agent](out, model, effort, stack=cleanup)
         result = supervise(out, env, agent, policy, model, effort, cleanup, harness=harness)
-    from .replay.export import build
-    build(out, require_mp4=False)
+        # Release the station before exporting. The viewer can still show the final frames.
+        cleanup.close()
+        from .replay.export import build
+        build(out, require_mp4=False)
     if result["status"] == "agent_error":
         raise RuntimeError(f"Agent exited with {result['exit_code']}. See {out / 'trace/stderr.log'}")
     if result["status"] == "interrupted":
-        raise InterruptedError(f"Episode interrupted. Partial replay saved in {out}")
+        raise EpisodeInterrupted(result["signal"], out)
     return out
 
 
