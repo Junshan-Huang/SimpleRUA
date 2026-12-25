@@ -202,7 +202,8 @@ def session(trace, dest, events, task_ns):
             name = event["image"]
             if not re.fullmatch(r"view-\d+\.png", name):
                 raise ValueError(f"Invalid view file {name!r}")
-            (dest / name).write_bytes((trace / name).read_bytes())
+            if dest is not None:
+                (dest / name).write_bytes((trace / name).read_bytes())
             views.append(dict(ms=ms, label="View", file=name))
     return calls, notes, views
 
@@ -226,25 +227,8 @@ def evaluations(trace, samples):
     return timeline
 
 
-def prepare(run, dest):
-    trace = run / "trace"
-    samples = frames(run)
-    zero = samples[0]["mono_ns"]
-    start = samples[0]["wall_ns"] // 1_000_000
-    status = json.loads((trace / "exit.json").read_text())
-    modern = (trace / "session.jsonl").is_file()
-    events = list(rows(trace / ("session.jsonl" if modern else "panda.jsonl")))
-    events.sort(key=lambda e: e["mono_ns"])
-    task_ns, pauses = task_clock(events, zero)
-    for sample in samples:
-        if (sample.get("target_ns", task_ns(sample["mono_ns"])) + 500) // 1000 != sample["pts_us"]:
-            raise ValueError(f"Task clock disagrees with video at frame {sample['frame']}")
-    if modern:
-        manifest = json.loads((trace / "invocation.json").read_text())
-        source = manifest["agent"]
-        calls, notes, views = session(trace, dest, events, task_ns)
-    else:
-        source, calls, notes, views = legacy(trace, dest, events, task_ns)
+def activity(events, calls, views, task_ns, modern=True):
+    """Match motions to tool calls. Add captured images to views and task times to events."""
     motions, messages = [], []
     # Codex timestamps reflect receipt on stdout, which can lag the physical start.
     # Before callbacks carried step numbers the server executed one motion at a time.
@@ -303,6 +287,29 @@ def prepare(run, dest):
             name = e["image"]
             if name.startswith("look-") or (modern and name.startswith("step-")):
                 views.append(dict(ms=ms, label="Observation" if name.startswith("look-") else "Feedback", file=name))
+    return motions, messages
+
+
+def prepare(run, dest):
+    trace = run / "trace"
+    samples = frames(run)
+    zero = samples[0]["mono_ns"]
+    start = samples[0]["wall_ns"] // 1_000_000
+    status = json.loads((trace / "exit.json").read_text())
+    modern = (trace / "session.jsonl").is_file()
+    events = list(rows(trace / ("session.jsonl" if modern else "panda.jsonl")))
+    events.sort(key=lambda e: e["mono_ns"])
+    task_ns, pauses = task_clock(events, zero)
+    for sample in samples:
+        if (sample.get("target_ns", task_ns(sample["mono_ns"])) + 500) // 1000 != sample["pts_us"]:
+            raise ValueError(f"Task clock disagrees with video at frame {sample['frame']}")
+    if modern:
+        manifest = json.loads((trace / "invocation.json").read_text())
+        source = manifest["agent"]
+        calls, notes, views = session(trace, dest, events, task_ns)
+    else:
+        source, calls, notes, views = legacy(trace, dest, events, task_ns)
+    motions, messages = activity(events, calls, views, task_ns, modern)
     if notes and status.get("code") == 0:
         notes[-1]["final"] = True
     if not (trace / "events.jsonl").exists():

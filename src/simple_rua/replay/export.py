@@ -22,59 +22,41 @@ def intervals(items, end):
             yield a, b, data
 
 
-def subtitles(d, path, count, end):
-    """One output frame per source interval, presented at twice the camera rate."""
-    fps = d["fps"]
-    white, grey, mint, amber, blue = "F5F8FC", "AFC3D6", "54E5C4", "FFC477", "85BCFF"
-    mono = MONO
-    def stamp(n):
-        cs = n * 100 // (2 * fps)
-        return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
-    def index(ms):
-        return (ms * fps + 999) // 1000
-    def bgr(rgb):
-        return rgb[4:] + rgb[2:4] + rgb[:2]
-    lines = [f"""[Script Info]
-ScriptType: v4.00+
-PlayResX: 1920
-PlayResY: 1080
-WrapStyle: 2
-ScaledBorderAndShadow: yes
-YCbCr Matrix: TV.709
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Base,{SANS},30,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,4,0,0,0,1
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
-    def line(a, b, text, z=2):
-        if a < b:
-            lines.append(f"Dialogue: {z},{stamp(a)},{stamp(b)},Base,,0,0,0,,{text}")
-    def label(a, b, x, y, text, size=30, color=white, font=SANS, bold=False, align=4):
-        safe = str(text).translate(str.maketrans({"\\":"＼", "{":"｛", "}":"｝", "\n":" ", "\r":" "}))
-        line(a, b, r"{\an%d\pos(%d,%d)\fn%s\fs%d\b%d\1c&H%s&}%s" %
-             (align, x, y, font, size, int(bold), bgr(color), safe))
-    def box(x, y, w, h, c, a=0, b=end):
-        line(a, b, r"{\an7\pos(%d,%d)\p1\1c&H%s&}m 0 0 l %d 0 %d %d 0 %d" %
-             (x, y, bgr(c), w, w, h, h), 0)
+WHITE, GREY, MINT, AMBER, BLUE = "F5F8FC", "AFC3D6", "54E5C4", "FFC477", "85BCFF"
 
-    box(0, 0, 1920, 92, "09131E")
-    box(0, 992, 1200, 88, "09131E")
-    box(32, 27, 7, 32, mint)
-    label(0, end, 59, 43, "SimpleRUA", 30, bold=True)
-    label(0, end, 255, 44, "2×", 37, mint, bold=True)
-    label(0, end, 318, 44, d["run"][:30], 28, grey, mono)
-    begin = datetime.fromtimestamp(d["start"]/1000).astimezone()
-    label(0, end, 830, 43, begin.strftime("%Y-%m-%d"), 30, grey, mono)
-    label(0, end, 1260, 43, begin.tzname(), 24, grey)
-    label(0, end, 1400, 43, "Task time", 28, grey)
-    label(0, end, 1700, 43, "/ "+fmt(d["duration"]), 31, grey, mono)
-    box(0, 86, 1920, 6, "334659")
+
+class Page:
+    """Timed boxes and labels on a 1920 × 1080 page, shared by the MP4 and the live view.
+
+    Each item is visible for frames a <= n < b.
+    """
+
+    def __init__(self, end):
+        self.end = end
+        self.items = []
+
+    def label(self, a, b, x, y, text, size=30, color=WHITE, font=SANS, bold=False, align=4):
+        if a < b:
+            self.items.append(dict(a=a, b=b, x=x, y=y, text=str(text), size=size, color=color,
+                                   mono=font == MONO, bold=bool(bold), right=align == 6))
+
+    def box(self, x, y, w, h, color, a=0, b=None):
+        b = self.end if b is None else b
+        if a < b:
+            self.items.append(dict(a=a, b=b, x=x, y=y, w=w, h=h, color=color))
+
+
+def clocks(d, count, end, frames=None, *, live=False):
+    """The items that change with every frame."""
+    page = Page(end)
+    label, box = page.label, page.box
+    fps, white, grey, mint, mono = d["fps"], WHITE, GREY, MINT, MONO
     previous = None
     stamps = [v[0] for v in d["gap"]]
     wall_points = [(0, d["start"])] + [(p["ms"], p["after"]) for p in d["pauses"]]
     jump = 0
     changes = []
-    for n in range(count+1):
+    for n in range(count+1) if frames is None else frames:
         ms = min(d["duration"], round(n * 1000 / fps))
         b = n+1 if n < count else end
         while jump+1 < len(wall_points) and wall_points[jump+1][0] <= ms:
@@ -88,12 +70,37 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
             if gap != previous:
                 changes.append((n, gap))
                 previous = gap
-        if n % 5 == 0 or n == count:
+        if not live and (n % 5 == 0 or n == count):
             box(0, 86, max(1, round(1920*n/count)), 6, mint, n, end if n==count else min(n+5, count))
     if changes:
         label(changes[0][0], end, 878, 1035, "Finger gap", 28, grey)
         for a, b, gap in intervals(changes, end):
             label(a, b, 1168, 1036, f"{gap:.1f} mm", 33, white, mono, True, 6)
+    return page.items
+
+
+def layout(d, count, end, *, live=False):
+    """The items that change with events. A live page has no known duration or progress."""
+    page = Page(end)
+    label, box = page.label, page.box
+    fps, white, grey, mint, amber, blue, mono = d["fps"], WHITE, GREY, MINT, AMBER, BLUE, MONO
+
+    def index(ms):
+        return (ms * fps + 999) // 1000
+
+    box(0, 0, 1920, 92, "09131E")
+    box(0, 992, 1200, 88, "09131E")
+    box(32, 27, 7, 32, mint)
+    label(0, end, 59, 43, "SimpleRUA", 30, bold=True)
+    if not live:
+        label(0, end, 255, 44, "2×", 37, mint, bold=True)
+        label(0, end, 1700, 43, "/ "+fmt(d["duration"]), 31, grey, mono)
+    label(0, end, 318, 44, d["run"][:30], 28, grey, mono)
+    begin = datetime.fromtimestamp(d["start"]/1000).astimezone()
+    label(0, end, 830, 43, begin.strftime("%Y-%m-%d"), 30, grey, mono)
+    label(0, end, 1260, 43, begin.tzname(), 24, grey)
+    label(0, end, 1400, 43, "Task time", 28, grey)
+    box(0, 86, 1920, 6, "334659")
 
     goal = d.get("goal", True)
     if goal:
@@ -136,7 +143,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     calls = d["calls"]
     steps = [(0, 0)] + [(index(e["ms"]), i+1) for i, e in enumerate(calls)]
     for a, b, i in intervals(steps, end):
-        label(a, b, 1394, 714, f"{i} / {len(calls)}", 28, grey, mono)
+        label(a, b, 1394, 714, f"{i}" if live else f"{i} / {len(calls)}", 28, grey, mono)
         c = calls[i-1] if i else {}
         done = min(count, index(c.get("done", d["duration"] if i else 0)))
         label(a, min(done,b), 1888, 714, "Running tool", 25, amber, align=6)
@@ -149,9 +156,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
             detail = f"Motion #{call['step']}" if "step" in call else call["detail"]
             if len(call.get("steps", [])) > 1:
                 detail = f"Motions #{call['steps'][0]}–{call['step']}"
-            if call.get("failed") and a >= index(call["done"]):
-                detail = "Failed"
-            label(a, b, 1888, y, detail[:25], 24, white if j==0 else grey, mono, False, 6)
+            failed = min(b, index(call["done"])) if call.get("failed") else b
+            label(a, failed, 1888, y, detail[:25], 24, white if j==0 else grey, mono, False, 6)
+            label(max(a, failed), b, 1888, y, "Failed", 24, amber, mono, False, 6)
     label(count, end, 1888, 714, "Finished" if d["complete"] else "Interrupted", 26, amber, align=6)
     for a, b, m in intervals([(index(m["ms"]), m) for m in d["motions"]], end):
         stop = min(b, index(m.get("end", d["duration"])))
@@ -161,6 +168,41 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         targets = [(index(s["ms"]), s["target"]) for s in m.get("segments", [m])]
         for start, finish, text in intervals(targets, b):
             label(start, finish, 830, 1036, text[:28], 25, white, mono, False, 6)
+    return page.items
+
+
+def subtitles(d, path, count, end):
+    """One output frame per source interval, presented at twice the camera rate."""
+    fps = d["fps"]
+    def stamp(n):
+        cs = n * 100 // (2 * fps)
+        return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
+    def bgr(rgb):
+        return rgb[4:] + rgb[2:4] + rgb[:2]
+    lines = [f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Base,{SANS},30,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,4,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
+    # Clocks come last, so that the progress bar covers its background.
+    for item in layout(d, count, end) + clocks(d, count, end):
+        a, b, x, y, color = (item[k] for k in ("a", "b", "x", "y", "color"))
+        if "w" in item:
+            w, h = item["w"], item["h"]
+            z, text = 0, r"{\an7\pos(%d,%d)\p1\1c&H%s&}m 0 0 l %d 0 %d %d 0 %d" % (x, y, bgr(color), w, w, h, h)
+        else:
+            safe = item["text"].translate(str.maketrans({"\\":"＼", "{":"｛", "}":"｝", "\n":" ", "\r":" "}))
+            z, text = 2, r"{\an%d\pos(%d,%d)\fn%s\fs%d\b%d\1c&H%s&}%s" % (
+                6 if item["right"] else 4, x, y, MONO if item["mono"] else SANS, item["size"],
+                item["bold"], bgr(color), safe)
+        lines.append(f"Dialogue: {z},{stamp(a)},{stamp(b)},Base,,0,0,0,,{text}")
     path.write_text("\n".join(lines)+"\n")
 
 

@@ -27,6 +27,7 @@ A successful probe does not test camera access, SDK compatibility, native CLI cr
 | Background execution with `--detach` | `system.py:detach` | Calls `systemd-run --user` for scripted and native agents. The foreground scripted path skips this dependency. |
 | Recording and export | `recording/capture.py`, `replay/index.py`, `replay/export.py` | PyAV and libx264 encode the camera feed. The 2× export selects NVENC if `/dev/nvidia0` exists and FFmpeg lists `h264_nvenc`, otherwise it selects libx264. The device check is an optimization. An unusable advertised encoder can still fail export. |
 | Optional Parquet archives | `recording/trajectory.py`, `recording/host.py` | PyArrow and filesystem hard links for atomic publication. The live station can use JSONL without these. |
+| Watch a running episode | `replay/live.py` | `run --live` starts a separate process bound to localhost. The [live page](../README.md#watch-a-run-live) also works through `simple-rua replay`. |
 | Browse a completed run | `replay/server.py` | The replay server uses the Python standard library. Viewing does not open device drivers, a control socket or the agent sandbox. |
 
 ## Deployment decisions

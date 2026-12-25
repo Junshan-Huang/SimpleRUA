@@ -143,6 +143,18 @@ Set `RUN` to the run directory printed by the CLI.
 tail -f "$RUN/trace/metrics.jsonl"    # live score, step and task time as JSON lines
 ```
 
+## Watch a run live
+
+On Linux or macOS, add `--live` to print a local URL for just this episode. The server exits after export. With `--detach`, the URL appears in `runner.log`.
+
+```sh
+PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --live
+```
+
+For short tasks, run `simple-rua replay` in a separate terminal first. Open [Live view](http://127.0.0.1:8765/live) and leave it open while you launch runs in the same output directory. The page follows the newest recording automatically. Use `replay --root DIR` to match a custom `run --output DIR`.
+
+The page uses the exported video's layout and follows the camera, public agent messages, tool calls, motion feedback and scores. It reads the growing recording with a short delay. There are no playback or robot controls. Use a browser with H.264 Media Source support. `WAIT` indicates missing or stale data and `END` marks the final recording. Use the controller to check the actual robot state.
+
 ## Replay every run
 
 <p align="center">

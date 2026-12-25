@@ -38,6 +38,8 @@ simple-rua run --env local_station:make --task demo_move --config '{"motion":tru
 simple-rua replay                      # open http://127.0.0.1:8765
 ```
 
+For a [live view](../README.md#watch-a-run-live), open `http://127.0.0.1:8765/live` before starting a task in another terminal. Alternatively, add `--live` to a run and open the URL it prints. The dedicated viewer uses a free port if 8765 is busy.
+
 ## Run a native agent
 
 Install and sign in to the CLI as usual. The adapters need no macOS options.
