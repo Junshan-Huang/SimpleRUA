@@ -39,7 +39,7 @@ The two bundled environments share a Panda implementation. The external example 
 
 ## Connect an environment
 
-For a local robot, follow the [station integration guide](real_robot.md) and [Linux checks](linux.md). The guide starts with a read-only camera probe in a separate directory and covers controller feedback, fault handling and the dual YAM observation layout.
+The [real robot deployment guide](real_robot.md) covers one arm with one fixed external RGB camera. Put the SDK controller in `robots/<robot_name>/controller.py` and the SimpleRUA environment in `robots/<robot_name>/station.py`. The [dual YAM example](primitives.md#dual-yam-in-aspictured) uses a separate benchmark-specific interface.
 
 On Linux with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
 

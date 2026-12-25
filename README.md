@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Give your favorite coding agent a robot arm.</b><br>
-  Choose your usual CLI with <code>--agent</code>. No separate setup for the camera or robot tools.
+  Choose your usual CLI with <code>--agent</code>. The bundled tasks include the camera and robot tools.
 </p>
 
 <p align="center">
@@ -72,9 +72,9 @@ simple-rua replay                  # open http://127.0.0.1:8765
 
 A scripted policy steers a two-link arm across pads A, B and C, and the replay shows the score climb **0 → 10 → 20 → 30**. To watch a model do it instead, add `--agent codex`.
 
-## The whole robot API
+## Robot motion tools
 
-These examples show the Panda's four motion tools in Python notation. Each environment defines its own workspace and joint limits.
+These examples show the bundled Panda's four motion tools in Python notation. The coordinates and joint targets belong to that simulated scene. Use the [deployment guide](docs/real_robot.md) for physical hardware.
 
 <table>
 <tr>
@@ -88,7 +88,7 @@ move_j([[0, -.3, 0, -2.2, 0, 1.9, .8]])
 move_l([[.10, .05, .20, 0, 1, 0, 0]])
 
 # top-down: [x, y, z, yaw°]
-# lift, carry and lower in one call
+# Panda requires an initial tilt of at most 10 degrees
 move_xyzyaw([[-.13, .04, .18, 0],
              [ .13, .04, .18, 0],
              [ .13, .04, .023, 0]])
@@ -164,12 +164,14 @@ output/<run>/
 
 ## Connect a local robot
 
-Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the [Linux requirements](docs/linux.md).
+Use the [real robot deployment guide](docs/real_robot.md) for **one arm, one parallel gripper and one fixed external RGB camera**. Keep this station's controller, adapter, calibration data and test runs together under `robots/<robot_name>/`. Git ignores `robots/` by default.
 
-```sh
-simple-rua doctor --agent scripted
-PYTHONPATH="$PWD/examples" simple-rua run --env local_station:make --agent scripted
-```
+**The user must be on site throughout development and testing.** Agree once on supervision and the emergency procedure before starting. Ask the user to power up the arm, put it in a safe starting pose and fully open the empty gripper. Confirm the model, tool, camera and live connection. Announce every hardware test and planned command before issuing it. Routine checks need no further approval. Ask separately before any deliberate drive disable.
+
+1. **Develop with live read-only access.** Read the arm and camera while implementing the connector. Test actuator commands offline. The [state](docs/real_robot.md#24-get_robot_state) reports arm joints, the vendor TCP pose and measured finger gap. The [station API](docs/real_robot.md#2-station-api) specifies agent-callable FK and IK, including an optional IK seed.
+2. **Calibrate and test under supervision.** Announce the transition. Offer a four-corner XY workspace for task guidance. Always record three top-down table contacts. The user pauses for about one second at each point and tells the integration agent when each recording is finished. The agent extracts the points, publishes the lowest contact height and one measured TCP contact pose, then runs and verifies the hardware tests.
+
+After [acceptance](docs/real_robot.md#5-verify-and-hand-over), report readiness and wait for a task. The user can ask from any directory. The integration agent enters the chosen SimpleRUA checkout, follows `robots/<robot_name>/README.md` and starts a fresh task agent for each request.
 
 ## Bring your own benchmark
 

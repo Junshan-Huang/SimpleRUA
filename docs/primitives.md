@@ -6,16 +6,18 @@ Use the `simple-rua` CLI to start a run. During the run, native agents and [scri
 
 The harness defines the tool names and argument formats. Each environment selects its robot tools in [TaskSpec.tools](../src/simple_rua/environment.py), explains its coordinate frame and limits in `TaskSpec.robot` and validates commands in `execute`. There is no global XYZ range or fixed joint count.
 
+The table describes the currently available tools. For physical stations, follow the [single-arm contract and compatibility notes](real_robot.md#2-station-api), including agent-callable `solve_fk`, optional IK `seed` and state access. A [gripper command](real_robot.md#212-gripperwidth) ends when the SDK reports completion. The observation gives the actual gap even if the requested width was unreachable.
+
 | Tool | Arguments and result |
 | --- | --- |
 | `get_robot_spec()` | Static robot description, units and limits, also provided at startup. |
 | `observe()` | RGB image, relative PNG path and state from the same camera sample. |
 | `observe_goal()` | Fixed goal image and relative PNG path, available for tasks with a goal image. |
-| `get_robot_state()` | Scripted policies only. Read the robot measurements without an image. |
-| `solve_ik(x, y, z, …)` | Request a joint solution without moving. Pass `yaw` in degrees or `quat_wxyz`. |
+| `get_robot_state()` | Scripted policies only. Returns the state dictionary directly. For a physical arm see the [measured fields and units](real_robot.md#24-get_robot_state). |
+| `solve_ik(x, y, z, …)` | Find arm joints for a target TCP position in metres without moving. Supply exactly one of `yaw` (top-down, degrees) and `quat_wxyz` (full unit quaternion). Both or neither are invalid. Returns `{"joints": [...]}`, excluding the gripper. |
 | `move_j(points)` | Absolute joint waypoints in the layout and units from `get_robot_spec()`. |
 | `move_l(points)` | Straight tool centre point (TCP) segments with approximate orientation tracking. Each row is `[x, y, z, qw, qx, qy, qz]`. |
-| `move_xyzyaw(points)` | Top-down TCP segments. Each row is `[x, y, z, yaw_degrees]`. |
+| `move_xyzyaw(points)` | Top-down TCP segments. Each row is `[x, y, z, yaw_degrees]`. For Panda and the single-arm hardware guide, the angle between the outward TCP axis and gravity must be ≤ 10° at entry. |
 | `gripper(width)` | Set the total finger gap in metres. |
 | `execute(actions)` | Run a list of primitives in order. Available when the environment provides sequence validation. |
 | `view_image(path)` | Inspect a PNG in the work or observation directory. |
@@ -99,3 +101,9 @@ for arm, x in (("left", -.22), ("right", .22)):
     point.append(1.)
 reply = await call("move_j", points=[point])
 ```
+
+### Matching the dual YAM layout on hardware
+
+- Combine the top view (1280 × 720) and both wrist views (640 × 360 each) with `np.vstack((top, np.hstack((left_wrist, right_wrist))))`. Use that 1280 × 1080 layout for observations and the optional goal.
+- Report measured `joint_pos` in the order above. Under each side, include `xyz` in metres and `quat_wxyz`. Measured opening under load can differ from the target. Submit both arms as a single controller operation and preserve the stationary side's previous targets, including its gripper.
+- The origin is the centre of the table surface, +x right, +y away from the operator and +z up. Measure base transforms, tool offsets, finger travel and camera calibration locally. Never assume simulated geometry or gains transfer to hardware. SimpleRUA alone does not supply AsPictured's sandbox `camera.py`, Newton checkpoints or ground-truth scoring.
