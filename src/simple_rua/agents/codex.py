@@ -5,6 +5,7 @@ import sys
 from dataclasses import replace
 
 from simple_rua import PACKAGE
+from simple_rua.system import host
 from .base import Harness, Launch, Opening
 
 
@@ -15,10 +16,12 @@ def codex_command(out, spec, tools, initial, model=None, effort=None):
 
 
 def codex_argv(out, opening, model=None, effort=None):
-    args = ["-B", "-m", "simple_rua.tools.robot", str(out), *opening.tools]
+    args = [*host.MCP_FLAGS, "-B", "-m", "simple_rua.tools.robot", str(out), *opening.tools]
+    env = dict(PYTHONPATH=str(PACKAGE.parent), **host.MCP_ENV)
+    env_fields = ", ".join(f"{key}={json.dumps(value)}" for key, value in env.items())
     server = (
         f'mcp_servers.robot={{command={json.dumps(sys.executable)}, args={json.dumps(args)}, '
-        f'cwd={json.dumps(str(out))}, env={{PYTHONPATH={json.dumps(str(PACKAGE.parent))}}}, '
+        f'cwd={json.dumps(str(out))}, env={{{env_fields}}}, '
         'required=true, startup_timeout_sec=90, tool_timeout_sec=90, default_tools_approval_mode="approve"}'
     )
     options = ["--model", model] if model else []

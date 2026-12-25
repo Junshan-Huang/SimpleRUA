@@ -28,7 +28,9 @@ class Recorder(ExitStack):
     def __enter__(self):
         import av
         dest = self.root / "video"
-        options = {"video_track_timescale": "1000000", "movflags": "frag_keyframe+empty_moov+default_base_moof"}
+        # Publish short fragments for the live reader without adding keyframes or a second encode.
+        options = {"video_track_timescale": "1000000", "movflags": "frag_keyframe+empty_moov+default_base_moof",
+                   "frag_duration": "200000", "flush_packets": "1"}
         with ExitStack() as stack:
             self.index = stack.enter_context((dest / "frames.jsonl").open("x"))
             self.reports = stack.enter_context((self.root / "trace/metrics.jsonl").open("x"))
@@ -86,6 +88,8 @@ class Recorder(ExitStack):
         meta = dict(frame=self.count, pts_us=pts, published_ns=published_ns, source_frame=self.source,
                     rendered=sample.rgb is not None, tick=sample.tick, wall_ns=sample.wall_ns,
                     mono_ns=sample.mono_ns, paused_ns=sample.paused_ns)
+        if sample.evaluation is None:
+            meta["evaluated"] = False
         if sample.target_ns is not None:
             meta.update(target_ns=sample.target_ns, terminal=sample.terminal)
         if timing is not None:
@@ -125,15 +129,18 @@ class Recorder(ExitStack):
             timing["encode_end_ns"] = time.monotonic_ns()
         write_line(self.index, meta)
 
-    def finish(self, status, code):
+    def finish(self, status, code, *, signum=None):
         if not self.count:
             raise ValueError("No frames recorded")
         for future in self.pending:
             future.result()
         for packet in self.stream.encode():
             self.movie.mux(packet)
+        self.movie.close()  # Publish the last fragment before result.json signals end of stream.
         # Agent exit and environment outcome are independent, even on failure.
         result = dict(self.current, **(self.evaluation or {}), status=status, exit_code=code)
+        if signum is not None:
+            result["signal"] = signum
         (self.root / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
         print(json.dumps(result), flush=True)
         return result

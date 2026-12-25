@@ -2,7 +2,7 @@
 
 <p align="center">
   <b>Give your favorite coding agent a robot arm.</b><br>
-  Choose your usual CLI with <code>--agent</code>. No separate setup for the camera or robot tools.
+  Choose your usual CLI with <code>--agent</code>. The bundled tasks include the camera and robot tools.
 </p>
 
 <p align="center">
@@ -57,11 +57,11 @@ An environment is one class with `stream`, `execute` and `close`. No registratio
 
 <p align="center">
   <img alt="Python 3.11" src="https://img.shields.io/badge/python-3.11-0d9488">
-  <img alt="Linux x86-64" src="https://img.shields.io/badge/platform-linux%20x86--64-0f172a">
+  <img alt="Linux x86-64, macOS and Windows" src="https://img.shields.io/badge/platform-linux%20x86--64%20%7C%20macOS%20%7C%20Windows-0f172a">
   <a href="LICENSE"><img alt="Code license Apache-2.0" src="https://img.shields.io/badge/code%20license-Apache--2.0-0d9488"></a>
 </p>
 
-You don't need a GPU, a simulator or a model account. On Linux x86-64, install FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. Run these commands from the repository root in a Python 3.11 virtual environment.
+You don't need a GPU, a simulator or a model account. On Linux x86-64, install FFmpeg with libx264 and libass, ffprobe and DejaVu fonts. On a Mac, follow the [macOS guide](docs/macos.md). On Windows, use the [Windows installer](#native-windows-setup) below. On Linux or macOS, run these commands from the repository root in a Python 3.11 virtual environment.
 
 ```sh
 pip install -e '.[run]'
@@ -72,9 +72,45 @@ simple-rua replay                  # open http://127.0.0.1:8765
 
 A scripted policy steers a two-link arm across pads A, B and C, and the replay shows the score climb **0 → 10 → 20 → 30**. To watch a model do it instead, add `--agent codex`.
 
-## The whole robot API
+### Native Windows setup
 
-These examples show the Panda's four motion tools in Python notation. Each environment defines its own workspace and joint limits.
+On x64 Windows with Python 3.11 and `uv` on `PATH`, run the same hardware-free example from the checkout root in PowerShell.
+
+```powershell
+python setup_windows.py
+.\rua.cmd run --env planar_arm:make
+.\rua.cmd replay
+```
+
+The installer creates a virtual environment, installs the runtime and recording dependencies, and checks the BusyBox download against its pinned checksum. Use `.\rua.cmd` in place of `simple-rua` on Windows. To check a native CLI and the AppContainer shell without calling a model, run `.\rua.cmd doctor --agent codex`. The shell includes Python, NumPy, SciPy and Pillow. Install any hardware SDK separately for your [local station](docs/real_robot.md).
+
+### Platform checks
+
+Use the same checkout on all three systems. The [architecture guide](docs/architecture.md#host-boundaries) identifies the platform-specific code. The following checks exercise a simulated arm, live viewing, interruption, replay and the local control channel without a model or hardware.
+
+On macOS or Linux, activate the environment from the setup above and run from the repository root. On macOS, start from an ordinary terminal outside any other sandbox.
+
+```sh
+simple-rua doctor --agent scripted
+python -m unittest discover -s tests -v
+PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --live
+```
+
+On Windows, run these in PowerShell after `python setup_windows.py`.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+$env:PATH = "$PWD\.venv\Lib\site-packages\ffmpeg\binaries\bin;$PWD\.venv\Scripts;$env:PATH"
+.\rua.cmd doctor --agent scripted
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\rua.cmd run --env planar_arm:make --live
+```
+
+Expect `Control socket OK`, no test failures, a final score of 30 and a playable `video/replay/2x.mp4` in the run directory. Tests for unavailable hardware, optional packages and other systems can skip. Confirm that the Seatbelt tests run on macOS and that `test_analysis` runs on Windows. For a longer look at Live, start the replay server before the episode.
+
+## Robot motion tools
+
+These examples show the bundled Panda's four motion tools in Python notation. The coordinates and joint targets belong to that simulated scene. Use the [deployment guide](docs/real_robot.md) for physical hardware.
 
 <table>
 <tr>
@@ -88,7 +124,7 @@ move_j([[0, -.3, 0, -2.2, 0, 1.9, .8]])
 move_l([[.10, .05, .20, 0, 1, 0, 0]])
 
 # top-down: [x, y, z, yaw°]
-# lift, carry and lower in one call
+# Panda requires an initial tilt of at most 10 degrees
 move_xyzyaw([[-.13, .04, .18, 0],
              [ .13, .04, .18, 0],
              [ .13, .04, .023, 0]])
@@ -143,6 +179,18 @@ Set `RUN` to the run directory printed by the CLI.
 tail -f "$RUN/trace/metrics.jsonl"    # live score, step and task time as JSON lines
 ```
 
+## Watch a run live
+
+Add `--live` to print a local URL for just this episode. The server exits after export. With `--detach`, the URL appears in `runner.log`.
+
+```sh
+PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --live
+```
+
+For short tasks, run `simple-rua replay` (or `.\rua.cmd replay` on Windows) in a separate terminal first. Open [Live view](http://127.0.0.1:8765/live) and leave it open while you launch runs in the same output directory. The page follows the newest recording automatically. Use `replay --root DIR` to match a custom `run --output DIR`.
+
+The header shows the recorded model and effort when available. The page uses the exported video's layout and follows the camera, public agent messages, tool calls, motion feedback and scores. It reads the growing recording with a short delay. There are no playback or robot controls. Use a browser with H.264 Media Source support. `WAIT` indicates missing or stale data and `END` marks the final recording. Use the controller to check the actual robot state.
+
 ## Replay every run
 
 <p align="center">
@@ -164,12 +212,16 @@ output/<run>/
 
 ## Connect a local robot
 
-Subclass [RealRobotEnvironment](src/simple_rua/real_robot.py) in your own directory. Supply the camera and measured state, then explicitly enable validated motion tools. The default is read-only. The same MCP client, recording and replay work with an external station. Start with the [hardware-free example and integration guide](docs/real_robot.md) and check the [Linux requirements](docs/linux.md).
+Follow the [deployment guide](docs/real_robot.md) for one arm, one parallel gripper and one fixed external RGB camera. Keep the adapter, calibration and test history in `robots/<robot_name>/`, ignored by Git.
 
-```sh
-simple-rua doctor --agent scripted
-PYTHONPATH="$PWD/examples" simple-rua run --env local_station:make --agent scripted
-```
+**Use the user's existing confirmation and follow their instructions.** The user monitors the arm on site and can stop it at any time. Announce hardware commands and proceed. The integration agent handles implementation, testing, repairs and [handover](docs/real_robot.md#5-verify-and-hand-over).
+
+1. Implement the [station API](docs/real_robot.md#2-station-api) with live read-only access. Check the [measured state](docs/real_robot.md#24-get_robot_state) and test motion code offline.
+2. Run the optional four-corner workspace and required three-touch table calibration separately. Take one reply per recording, then run the hardware tests. The user judges clearance during supervised `check` runs. SimpleRUA adds self-collision prediction in autonomous `work` runs.
+
+Report readiness. When the user gives a task, enter the requested checkout and launch a fresh agent with the station’s documented command.
+
+For a hardware-free example, see [arm_station.py](examples/arm_station.py). Check the requirements for [Linux](docs/linux.md), [macOS](docs/macos.md) or [Windows](#native-windows-setup).
 
 ## Bring your own benchmark
 
@@ -243,7 +295,7 @@ With the simulator installed and Codex signed in, run the vanity table demo show
 simple-rua run --env organize_it --task oi_0777 --agent codex
 ```
 
-Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell needs Linux x86-64, a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the shell on your host, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
+Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The shell uses Seatbelt on [macOS](docs/macos.md) and AppContainer on [Windows](#native-windows-setup). On Linux x86-64, it needs a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the Linux shell, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
 
 | Agent | Setup | Opening images |
 |---|---|---|
@@ -264,7 +316,7 @@ simple-rua run --env organize_it --task oi_0777 --agent opencode --model "$OPENC
 simple-rua run --env organize_it --task oi_0777 --agent qwen --model "$QWEN_MODEL"
 ```
 
-Use `--detach` to keep running under user systemd. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
+Use `--detach` to keep running after the terminal closes. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
 
 > [!NOTE]
 > Native agents send images and tool results to the configured model endpoint and may incur charges. Check `trace/` for private data before sharing a run.

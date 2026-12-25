@@ -9,16 +9,19 @@ from importlib import import_module
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from simple_rua.system import host
+
 
 async def main(out, policy, *tools):
     # Let the MCP client reap its stdio server when the environment ends early.
-    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    host.cancel_on_termination()
     module, name = policy.split(":")
     run = getattr(import_module(module), name)
+    env = dict(PYTHONPATH=os.environ["PYTHONPATH"], TMPDIR=out, **host.MCP_ENV)
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-B", "-m", "simple_rua.tools.robot", out, *tools],
-        env={"PYTHONPATH": os.environ["PYTHONPATH"], "TMPDIR": out},
+        args=[*host.MCP_FLAGS, "-B", "-m", "simple_rua.tools.robot", out, *tools],
+        env=env,
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()

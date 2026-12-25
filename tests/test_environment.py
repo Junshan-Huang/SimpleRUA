@@ -15,12 +15,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from simple_rua import runner
 from simple_rua.agents.codex import codex_command
 from simple_rua.environment import Evaluation, Event, Frame, MotionResult
 from simple_rua.recording.capture import Recorder
 from simple_rua.replay.export import build, subtitles
 from simple_rua.runner import run_episode
-from simple_rua.tools.bridge import Bridge
+from simple_rua.tools.bridge import Bridge, request
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 RUNTIME = all(importlib.util.find_spec(k) for k in ("numpy", "PIL", "av", "mcp"))
@@ -52,6 +53,51 @@ async def run_sequence(call, update):
     assert info["image_path"] == "../obs/step-002.png"
     assert info["state"]["width"] == 0
     assert base64.b64decode(result.content[1].data).startswith(b"\x89PNG")
+
+
+class ControlChannel(unittest.TestCase):
+    def test_driver_dispatch_stays_on_the_calling_thread(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "trace").mkdir()
+        spec = SimpleNamespace(metadata={}, goal=None, fps=10, tools=(), get_robot_spec=threading.get_ident)
+        driver = Mock()
+        bridge = Bridge(root, SimpleNamespace(spec=spec), lambda *a, **kw: None, False, driver=driver)
+        with bridge.serve() as server, ThreadPoolExecutor(1) as pool:
+            server.timeout = 3
+            future = pool.submit(request, root, "get_robot_spec")
+            server.handle_request()
+            self.assertEqual(future.result(timeout=3)["data"], threading.get_ident())
+            driver.released.assert_called_once()
+        self.assertEqual(list((root / "trace").iterdir()), [])
+
+    def test_cleanup_after_normal_and_exceptional_exit(self):
+        from types import SimpleNamespace
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        trace = root / "trace"
+        trace.mkdir()
+        spec = SimpleNamespace(metadata={"host_timing": 2}, goal=None, fps=10, tools=(),
+                               get_robot_spec=lambda: {"name": "synthetic"})
+        events = []
+        for abort in (False, True):
+            bridge = Bridge(root, SimpleNamespace(spec=spec), lambda name, **kw: events.append(kw), False)
+            with self.subTest(abort=abort):
+                try:
+                    with bridge.serve():
+                        self.assertEqual(request(root, "get_robot_spec")["data"], {"name": "synthetic"})
+                        with self.assertRaisesRegex(ValueError, "Tool unavailable"):
+                            request(root, "unsupported")
+                        if abort:
+                            raise InterruptedError("simulated stop")
+                except InterruptedError as exc:
+                    self.assertEqual(str(exc), "simulated stop")
+                self.assertEqual(list(trace.iterdir()), [])
+        self.assertEqual(len(events), 8)
+        self.assertFalse(any("token" in event for event in events))
 
 
 @unittest.skipUnless(RUNTIME, "install simple-rua[run]")
@@ -95,6 +141,12 @@ class EnvironmentTests(unittest.TestCase):
             self.assertTrue(result["success"])
             self.assertEqual(result["metrics"], {"custom": 8})
             self.assertEqual(result["exit_code"], 3)
+            from simple_rua.replay.index import evaluations
+            frames = list(map(json.loads, (root / "video/frames.jsonl").read_text().splitlines()))
+            self.assertEqual(len(evaluations(root / "trace", frames)), 1)
+            del frames[1]["evaluated"]
+            with self.assertRaises(ValueError):
+                evaluations(root / "trace", frames)
 
     def test_motion_feedback_preserves_all_public_fields(self):
         from examples.planar_arm import make
@@ -322,6 +374,11 @@ class EnvironmentTests(unittest.TestCase):
             session(None, None, events, lambda ns: ns)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_runs_started_in_the_same_second_get_their_own_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folders = [runner.new_folder(folder, "same task") for _ in range(4)]
+            self.assertEqual(len({p for p in folders if p.is_dir()}), 4)
+
     def test_environment_timeout_is_distinct_from_success(self):
         from examples.planar_arm import make
         with tempfile.TemporaryDirectory() as folder:
@@ -368,6 +425,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["score"], 30)
             self.assertFalse((run / "obs/goal.png").exists())
             self.assertFalse((run / "trace/robot.sock").exists())
+            self.assertFalse((run / "trace/robot.endpoint").exists())
             data = read(run / "video/replay/index.json")
             self.assertEqual(data["environment"], "bench:PlanarArm")
             self.assertFalse(data["goal"])

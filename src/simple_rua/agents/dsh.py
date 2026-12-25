@@ -1,8 +1,8 @@
-import errno
 import json
 import os
 from pathlib import Path
 
+from simple_rua.system import host
 from .base import Harness, Launch, Opening
 
 
@@ -17,7 +17,7 @@ class DeepSeek(Harness):
         patch.write_text(json.dumps(dsh_profile(self.robot(opening), self.model, test_url)))
         env["DSH_HOME"] = str(self.home/".dsh")
         # DSH syncs every ancestor of DSH_HOME, including read-only mount points.
-        unsupported = [str(p) for p in self.home.parents if not supports_directory_sync(p)]
+        unsupported = [str(p) for p in self.home.parents if not host.supports_directory_sync(p)]
         if unsupported:
             env["SIMPLE_RUA_UNSYNCABLE_DIRS"] = json.dumps(unsupported)
             env["NODE_OPTIONS"] = "--import=" + Path(__file__).with_name("dsh_nfs.mjs").as_uri()
@@ -40,19 +40,6 @@ class DeepSeek(Harness):
         sid = first.get("sessionId")
         return (first.get("type") == "session" and sid and code == 0
                 and info == {"type": "error", "message": f'session "{sid}": flush on a closed handle'})
-
-
-def supports_directory_sync(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-        return True
-    except OSError as error:
-        if error.errno != errno.EINVAL:
-            raise
-        return False
-    finally:
-        os.close(fd)
 
 
 def dsh_profile(robot, model, test_url=None):

@@ -8,6 +8,10 @@
 /output/
 /rollouts/
 
+# Keep local robot packages, calibration data and test runs private.
+/robots/
+/calibration/
+
 # Python caches
 __pycache__/
 *.py[cod]

@@ -18,8 +18,8 @@ def decide(home, request):
         allowed = path.parent == opening and path.name in ("goal.png", "start.png")
         if path.is_relative_to(brain):
             pattern = re.escape(request["conversationId"]) + r"/\.system_generated/steps/\d+/media_\d+\.png"
-            allowed = re.fullmatch(pattern, str(path.relative_to(brain)))
-        if allowed and path.is_absolute() and path.is_file() and path.resolve() == path:
+            allowed = re.fullmatch(pattern, path.relative_to(brain).as_posix())
+        if allowed and path.is_absolute() and path.is_file() and path.resolve() == path and path.stat().st_nlink == 1:
             with path.open("rb") as image:
                 if image.read(8) == b"\x89PNG\r\n\x1a\n":
                     return "auto_approve"

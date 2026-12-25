@@ -8,7 +8,7 @@ import math
 import threading
 import time
 
-from .environment import MOTIONS, Evaluation, Event, Frame, MotionResult, TaskSpec
+from .environment import KINEMATICS, MOTIONS, Evaluation, Event, Frame, MotionResult, TaskSpec
 
 
 class MotionStalled(Exception):
@@ -43,7 +43,7 @@ class RealRobotEnvironment:
             self._max_age = 3_000_000_000 // fps
             tools = tuple(tools)
             for name in tools:
-                if name not in (*MOTIONS, "solve_ik") or not callable(getattr(self, name, None)):
+                if name not in (*MOTIONS, *KINEMATICS) or not callable(getattr(self, name, None)):
                     raise ValueError(f"Unsupported or missing tool: {name}")
             if set(tools).intersection(MOTIONS):
                 if not 0 < motion_timeout_s <= 90:
@@ -93,6 +93,12 @@ class RealRobotEnvironment:
         try:
             while not stop.is_set() and not self._closed:
                 deadline = time.monotonic() + period
+                # Python 3.11 on Windows can put preview and first exposure in
+                # the same GetTickCount64 tick. Wait before sampling, never relabel a frame.
+                if tick == 0 and time.monotonic_ns() == self._stamp:
+                    stop.wait(time.get_clock_info("monotonic").resolution)
+                with self._cv:
+                    queued = len(self._events)
                 rgb, state, stamp = self._read()
                 if stop.is_set() or self._closed:
                     return
@@ -107,7 +113,10 @@ class RealRobotEnvironment:
                         raise RuntimeError("Station fault") from self._failure
                     # A camera read can overlap an entire motion. Only an exposure
                     # taken after its end can satisfy the bridge's end_tick.
+                    # Equal clock ticks cannot prove a motion ended before exposure.
                     while self._events and self._events[0].mono_ns <= stamp:
+                        if self._events[0].mono_ns == stamp and len(events) >= queued:
+                            break
                         event = self._events.popleft()
                         events.append(replace(event, tick=tick))
                         step = event.data["step"]
@@ -115,7 +124,10 @@ class RealRobotEnvironment:
                         if not moving:
                             self._result = MotionResult(step, tick, event.data["motion"],
                                                         event.data["waypoint"], event.data["detail"])
-                    self._last = Frame(tick, rgb, state, report, step, moving, mono_ns=stamp, wall_ns=wall)
+                    gap = state.get("width")
+                    self._last = Frame(tick, rgb, state, report, step, moving,
+                                       gripper_gap_m=float(gap) if isinstance(gap, (int, float)) else None,
+                                       mono_ns=stamp, wall_ns=wall)
                     self._cv.notify_all()
                 yield from events
                 yield self._last
@@ -185,8 +197,10 @@ class RealRobotEnvironment:
                 return deepcopy(self._last.state)
             if tool not in self.spec.tools:
                 raise ValueError(f"Unavailable tool: {tool}")
-        if tool == "solve_ik":
-            return self.solve_ik(**arguments)
+        if tool == "solve_ik" and "seed" in arguments and "solve_fk" not in self.spec.tools:
+            raise ValueError("This station does not support an IK seed")
+        if tool in KINEMATICS:
+            return getattr(self, tool)(**arguments)
         self._validate(tool, arguments)
         with self._cv:
             self._ready()

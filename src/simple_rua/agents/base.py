@@ -10,6 +10,7 @@ import sys
 from urllib.parse import urlsplit
 
 from simple_rua import PACKAGE
+from simple_rua.system import host
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,8 @@ class Harness(ABC):
 
     def environment(self):
         self.home.mkdir(exist_ok=True)
-        return dict(PATH=self.cli_path, HOME=str(self.home), TMPDIR=str(self.out), LANG="C.UTF-8", CI="1",
+        return dict(**host.agent_environment(self.home, self.out), PATH=self.cli_path,
+                    HOME=str(self.home), TMPDIR=str(self.out), LANG="C.UTF-8", CI="1",
                     XDG_CONFIG_HOME=str(self.home/".config"), XDG_CACHE_HOME=str(self.home/".cache"))
 
     def version(self):
@@ -120,8 +122,9 @@ class Harness(ABC):
                                        env=self.environment(), text=True).strip()
 
     def robot(self, opening: Opening):
-        args = ["-B", "-m", "simple_rua.tools.robot", str(self.out), *opening.tools]
+        args = [*host.MCP_FLAGS, "-B", "-m", "simple_rua.tools.robot", str(self.out), *opening.tools]
         env = dict(TMPDIR=str(self.out), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(PACKAGE.parent))
+        env.update(host.MCP_ENV)
         return dict(command=sys.executable, args=args, env=env)
 
     def mcp_config(self, opening: Opening):

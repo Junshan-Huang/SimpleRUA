@@ -6,6 +6,16 @@ from pathlib import Path
 from simple_rua.agents.agy_permissions import decide
 
 
+def make_link(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows without Developer Mode cannot create symlinks.
+        link.hardlink_to(target)
+
+
 class AntigravityPermissions(unittest.TestCase):
     def test_robot_opening_pair_and_same_session_media_only(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -31,7 +41,7 @@ class AntigravityPermissions(unittest.TestCase):
                 path.write_bytes(image.read_bytes())
                 self.assertEqual(decision("read_file", path), "deny" if name == "secret.png" else "auto_approve")
             (obs / "goal.png").unlink()
-            (obs / "goal.png").symlink_to(obs / "secret.png")
+            make_link(obs / "goal.png", obs / "secret.png")
             self.assertEqual(decision("read_file", obs / "goal.png"), "deny")
             self.assertEqual(decision("read_file", "../obs/start.png"), "deny")
             for name in ("mcp_robot_unlisted", "run_command", "write_file", "read_url_content"):
@@ -39,7 +49,8 @@ class AntigravityPermissions(unittest.TestCase):
             self.assertEqual(decision("read_file", session="other"), "deny")
             self.assertEqual(decision("read_file", config), "deny")
             link = image.with_name("media_1.png")
-            link.symlink_to(image)
+            make_link(link, image)
             self.assertEqual(decision("read_file", link), "deny")
+            link.unlink()
             image.write_text("invalid")
             self.assertEqual(decision("read_file"), "deny")

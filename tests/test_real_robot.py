@@ -14,6 +14,7 @@ import numpy as np
 from simple_rua.cli import check_agent
 from simple_rua.environment import Frame
 from simple_rua.real_robot import MotionStalled, RealRobotEnvironment
+from simple_rua.system import host
 from simple_rua.tools.bridge import Bridge
 
 
@@ -36,6 +37,9 @@ class Device(RealRobotEnvironment):
 
     def solve_ik(self, *, arm, **pose):
         return {"arm": arm, "joints": [.5]}
+
+    def solve_fk(self, joints):
+        return {"xyz": [*joints, 0.]}
 
     def validate_motion(self, tool, arguments):
         for point in arguments["points"]:
@@ -64,6 +68,7 @@ class Device(RealRobotEnvironment):
 class StationTests(unittest.TestCase):
     def start(self, device):
         self.addCleanup(device.close)
+        self.enterContext(host.steady_timers(device.spec.fps))  # As the runner does.
         stop = Event()
         samples = device.stream(stop)
         self.addCleanup(samples.close)
@@ -92,6 +97,50 @@ class StationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "RGB"):
                 Device()
             release.assert_called_once()
+
+    def test_station_kinematics_and_native_state(self):
+        import asyncio
+        from simple_rua.tools.robot import create_server
+
+        device = Device(tools=("solve_fk", "solve_ik"))
+        self.start(device)
+        for shell in (False, True):
+            bridge = Bridge(Path("."), device, lambda *a, **k: None, shell=shell)
+            self.assertTrue({"get_robot_state", "solve_fk", "solve_ik"} <= bridge.allowed)
+            self.assertFalse({"execute", "move_j", "gripper"} & bridge.allowed)
+            with patch.object(device, "get_robot_state", side_effect=AssertionError("unexpected sensor read")):
+                state = bridge.call("get_robot_state", {})["data"]
+                self.assertEqual(state, {"joints": [0., 0.]})
+                state["joints"][0] = 1
+                self.assertEqual(bridge.call("get_robot_state", {})["data"], {"joints": [0., 0.]})
+            pose = dict(x=.2, y=.3, z=0., yaw=0., seed=[.1, .2])
+            with patch.object(device, "solve_ik", return_value={"joints": [.2, .3]}) as solve:
+                self.assertEqual(bridge.call("solve_ik", pose)["data"], {"joints": [.2, .3]})
+                solve.assert_called_once_with(**pose)
+            self.assertEqual(bridge.call("solve_fk", {"joints": [.2, .3]})["data"], {"xyz": [.2, .3, 0.]})
+        server = create_server(Path("."), bridge.allowed)
+        schemas = {t.name: t.inputSchema for t in asyncio.run(server.list_tools())}
+        self.assertEqual(schemas["solve_fk"]["required"], ["joints"])
+        self.assertIn("seed", schemas["solve_ik"]["properties"])
+        self.assertNotIn("seed", schemas["solve_ik"]["required"])
+        self.assertFalse(device.calls)
+        with patch.object(Device, "solve_fk", None), self.assertRaisesRegex(ValueError, "solve_fk"):
+            Device(tools=("solve_fk",))
+
+    def test_plain_ik_does_not_advertise_or_accept_seed(self):
+        import asyncio
+        from simple_rua.tools.robot import create_server
+
+        device = Device(tools=("solve_ik",))
+        bridge = Bridge(Path("."), device, lambda *a, **kw: None, shell=True)
+        server = create_server(Path("."), bridge.allowed)
+        schemas = {t.name: t.inputSchema for t in asyncio.run(server.list_tools())}
+        self.assertNotIn("solve_fk", schemas)
+        self.assertNotIn("seed", schemas["solve_ik"]["properties"])
+        self.start(device)
+        with patch.object(device, "solve_ik") as solve:
+            self.assertIn("error", bridge.call("solve_ik", {"seed": [.2, .3]}))
+            solve.assert_not_called()
 
     def test_validation_before_actuation(self):
         device = Device()
@@ -187,11 +236,19 @@ class StationTests(unittest.TestCase):
         self.assertEqual(device.stops, 1)
 
     def test_host_check(self):
-        with patch("simple_rua.tools.sandbox.check") as shell, patch("shutil.which", return_value="/bin/cli"):
+        with patch("simple_rua.tools.sandbox.check") as shell, patch("shutil.which", return_value=sys.executable):
             check_agent("scripted")
             shell.assert_not_called()
+            if os.name == "nt":
+                with patch("simple_rua.system.windows.win_analysis.Analysis") as analysis:
+                    check_agent("codex")
+                    analysis.assert_called_once()
+                shell.assert_not_called()
+                return
             check_agent("codex")
             shell.assert_called_once()
+        with patch("shutil.which", return_value="/usr/bin/false"), self.assertRaisesRegex(RuntimeError, "--version"):
+            check_agent("codex")
 
     def test_external_station_cli(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -209,3 +266,73 @@ class StationTests(unittest.TestCase):
             self.assertTrue((run / "obs/step-001.png").is_file())
             replay = json.loads((run / "video/replay/index.json").read_text())
             self.assertEqual(replay["motions"][0]["status"], "completed")
+
+
+class ArmTemplate(unittest.TestCase):
+    """Station authors copy examples/arm_station.py, so its safety logic is tested here."""
+
+    def setUp(self):
+        self.enterContext(patch.object(sys, "path", [str(Path(__file__).parents[1] / "examples"), *sys.path]))
+        import arm_station
+        self.module = arm_station
+        self.enterContext(patch.object(arm_station, "SPEED", 2.))
+
+    def start(self):
+        station = self.module.make(motion=True)
+        stop, ready = Event(), Event()
+
+        def pump():
+            with host.steady_timers(station.spec.fps):
+                for _ in station.stream(stop):
+                    ready.set()
+
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(station.close)
+        self.addCleanup(pool.shutdown)
+        self.addCleanup(stop.set)
+        pool.submit(pump)
+        self.assertTrue(ready.wait(2))
+        return station, stop
+
+    def test_read_only_by_default(self):
+        station = self.module.make(instruction="Touch the red block")
+        self.addCleanup(station.close)
+        self.assertEqual((station.spec.tools, station.spec.instruction), ((), "Touch the red block"))
+        with self.assertRaises(ValueError):
+            self.module.make(motion="yes")
+        with self.assertRaises(ImportError):  # Hardware needs the author's own driver.
+            self.module.make(device="hardware")
+
+    def test_motion_and_rejection(self):
+        station, _ = self.start()
+        result = station.execute("move_j", {"points": [[.2, 0., -.2], [.1, .1, .1]]})
+        self.assertEqual((result.motion, result.waypoint), ("completed", 2))
+        self.assertLess(station.error([.1, .1, .1]), self.module.TOLERANCE)
+        with patch.object(station.device, "start_move") as send:
+            for points in ([[1.1, 0., 0.]], [[0., 0.]], [[1., 1., 1.], [-1., -1., -1.]] * 20):
+                with self.assertRaises(ValueError):
+                    station.execute("move_j", {"points": points})
+        send.assert_not_called()
+
+    def test_stall_follows_a_confirmed_halt(self):
+        station, _ = self.start()
+        with patch.object(station.device, "start_move"), patch.object(station.device, "halt") as halt:
+            result = station.execute("move_j", {"points": [[.1, 0., 0.]]})
+        self.assertEqual((result.motion, result.waypoint), ("stalled", 1))
+        halt.assert_called()
+
+    def test_stop_holds_position(self):
+        station, stop = self.start()
+        with patch.object(self.module, "SPEED", .2), ThreadPoolExecutor(1) as pool:
+            future = pool.submit(station.execute, "move_j", {"points": [[1., 0., 0.]]})
+            while station.device.read_joints()[0] < .02 and not future.done():
+                stop.wait(.01)
+            stop.set()
+            with self.assertRaisesRegex(RuntimeError, "Station fault"):
+                future.result(timeout=5)
+        held = station.device.read_joints()
+        Event().wait(.1)
+        self.assertEqual(station.device.read_joints(), held)
+        self.assertLess(held[0], .5)
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):  # No later command may start.
+            station.move_j([[0., 0., 0.]])

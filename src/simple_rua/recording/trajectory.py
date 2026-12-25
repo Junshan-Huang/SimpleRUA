@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
 REPORT_KEYS = ("task", "tick", "wall_ns", "step", "moving", "success", "terminated", "reason")
 CLOCK_KEYS = ("frame", "source_frame", "tick", "task_ns", "wall_ns", "paused_ns")
@@ -82,12 +82,14 @@ def write_trajectory(run, *, extra=None, verify=None):
             table = table.append_column(name, extra[name])
     table = table.replace_schema_metadata({b"format": FORMAT})
     encoding = {k: "DELTA_BINARY_PACKED" for k in CLOCK_KEYS}
-    with NamedTemporaryFile(dir=trace, prefix=".trajectory-", suffix=".tmp") as staged:
+    with TemporaryDirectory(dir=trace, prefix=".trajectory-") as directory, \
+            (Path(directory) / "staged.tmp").open("xb") as staged:
         pq.write_table(table, staged, compression="zstd", compression_level=3,
                        use_dictionary=["task", "reason", "step"], column_encoding=encoding,
                        write_page_checksum=True)
         staged.flush()
         os.fsync(staged.fileno())
+        staged.close()
         path = Path(staged.name)
         with (trace / "metrics.jsonl").open() as source:
             for i, ((row, report), line) in enumerate(zip(read_trajectory(path), source, strict=True)):

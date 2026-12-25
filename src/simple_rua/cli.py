@@ -3,11 +3,12 @@ import argparse
 import json
 import shutil
 import sys
-from contextlib import closing
+from contextlib import ExitStack, closing
 from importlib import import_module
 from pathlib import Path
 
 from .agents import HARNESSES
+from .system import host
 
 
 def factory(name, task):
@@ -21,32 +22,45 @@ def factory(name, task):
 def check_agent(agent):
     """Probe the host without opening a station or starting a model."""
     import platform
-    import socket
+    import socketserver
+    import subprocess
     from tempfile import TemporaryDirectory
 
-    from .tools import sandbox
-    from .tools.bridge import endpoint
-
     print("Host", platform.system(), platform.machine(), platform.release())
-    if sys.platform != "linux":
-        raise RuntimeError("Live MCP control uses Linux /proc/self/fd and Unix sockets")
     with TemporaryDirectory() as temp:
         root = Path(temp)
         for name in ("trace", "work", "obs"):
             (root / name).mkdir()
-        with endpoint(root) as path, socket.socket(socket.AF_UNIX) as server:
-            server.bind(path)
-            server.listen()
-            with endpoint(root) as client_path, socket.socket(socket.AF_UNIX) as client:
-                client.settimeout(2)
-                client.connect(client_path)
-                server.accept()[0].close()
+        with host.control_server(root, socketserver.BaseRequestHandler) as (server, token):
+            with host.control_client(root, timeout=2) as (_, supplied):
+                server.get_request()[0].close()
+                if token != supplied:
+                    raise RuntimeError("Control channel token mismatch")
         print("Control socket OK")
         if agent != "scripted":
-            if not shutil.which(agent):
+            path = shutil.which(agent)
+            if not path:
                 raise RuntimeError(f"Missing {agent} on PATH")
-            sandbox.check(root)
+            # A launcher script can outlive its platform binary.
+            cli = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+            if cli.returncode:
+                raise RuntimeError(f"{path} --version failed\n{(cli.stderr or cli.stdout).strip()}")
+            print(agent, cli.stdout.strip())
+            with ExitStack() as cleanup:
+                host.prepare_shell(root, cleanup)
             print("Agent shell sandbox OK")
+
+
+def check_ffmpeg():
+    """The recording itself uses PyAV. Only the annotated MP4 needs these optional features."""
+    import subprocess
+
+    for option, name in (("-filters", "ass"), ("-encoders", "libx264")):
+        listing = subprocess.check_output(["ffmpeg", "-hide_banner", "-v", "error", option], text=True)
+        if name not in (word for line in listing.splitlines() for word in line.split()[1:2]):
+            print(f"Warning: {shutil.which('ffmpeg')} lacks {name}. Runs and the web replay work, but the 2x MP4 "
+                  "export will fail." + host.FFMPEG_HINT,
+                  file=sys.stderr)
 
 
 def main(argv=None, *, run_dir=None):
@@ -76,7 +90,8 @@ def main(argv=None, *, run_dir=None):
     run.add_argument("--policy", help="Scripted MCP policy as module:function")
     run.add_argument("--model", help="Native CLI model ID")
     run.add_argument("--effort", help="Reasoning effort if the selected CLI supports it")
-    run.add_argument("--detach", action="store_true", help="Run under user systemd")
+    run.add_argument("--detach", action="store_true", help="Keep running after this terminal closes")
+    run.add_argument("--live", action="store_true", help="Serve a web page that shows this run as it happens")
     args = parser.parse_args(argv)
     if args.command == "replay":
         from .replay.server import serve
@@ -96,6 +111,7 @@ def main(argv=None, *, run_dir=None):
         for program in ("ffmpeg", "ffprobe"):
             if not shutil.which(program):
                 parser.error(f"Missing {program}")
+        check_ffmpeg()
         for name in HARNESSES:
             print(name, "CLI (optional)", shutil.which(name))
         if args.agent:
@@ -107,7 +123,7 @@ def main(argv=None, *, run_dir=None):
             print("Environment factory", factory(args.env, None))
         return 0
 
-    from .runner import launch_detached, new_folder, run_episode, save_images
+    from .runner import EpisodeInterrupted, launch_detached, new_folder, run_episode, save_images
     if args.task and args.task_id:
         parser.error("Specify the task once")
     if not isinstance(args.config, dict):
@@ -136,8 +152,12 @@ def main(argv=None, *, run_dir=None):
         with closing(env):
             save_images(env.spec, new_folder(args.output, env.spec.task_id))
         return 0
-    run_episode(env, output=args.output, agent=args.agent, policy=args.policy, model=args.model,
-                effort=args.effort, run_dir=run_dir)
+    try:
+        run_episode(env, output=args.output, agent=args.agent, policy=args.policy, model=args.model,
+                    effort=args.effort, run_dir=run_dir, live=args.live)
+    except EpisodeInterrupted as exc:
+        print(exc, file=sys.stderr)
+        return 128 + exc.signum
     return 0
 
 

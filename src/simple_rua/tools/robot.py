@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 
+from simple_rua.system import host
 from .bridge import request as dispatch
 
 
@@ -37,10 +38,9 @@ def create_server(root, tools):
                                        image(reply).to_image_content()])
 
     def run(cmd: str) -> dict:
-        """Run bash in this episode's work directory. $OBS has read-only images.
-        Python 3, NumPy and Pillow are available. No network. Limit 30s, 64 KiB output.
-        """
         return request(root, "run", cmd=cmd)["data"]
+
+    run.__doc__ = host.SHELL_HELP
 
     def view_image(path: str) -> Image:
         """Show a PNG relative to work, including an observation's ../obs/ image_path."""
@@ -59,14 +59,28 @@ def create_server(root, tools):
         return request(root, "get_robot_spec")["data"]
 
     def get_robot_state() -> dict:
-        """Read current robot measurements without an image (scripted policies)."""
+        """Read current robot measurements without an image."""
         return request(root, "get_robot_state")["data"]
+
+    def solve_fk(joints: list[float]) -> dict:
+        """Compute the TCP pose for arm joints in specification order, excluding the gripper. No motion."""
+        return request(root, "solve_fk", joints=joints)["data"]
 
     def solve_ik(x: float, y: float, z: float, yaw: float | None = None,
                  quat_wxyz: list[float] | None = None, arm: Literal["left", "right"] | None = None) -> dict:
         """Solve a TCP pose without moving. Use yaw degrees or [qw,qx,qy,qz]. Select arm for dual YAM."""
-        side = {} if arm is None else {"arm": arm}
-        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz, **side)["data"]
+        return seeded_ik(x, y, z, yaw, quat_wxyz, arm)
+
+    def seeded_ik(x: float, y: float, z: float, yaw: float | None = None,
+                  quat_wxyz: list[float] | None = None, arm: Literal["left", "right"] | None = None,
+                  seed: list[float] | None = None) -> dict:
+        """Solve a TCP pose without moving. Use yaw degrees or [qw,qx,qy,qz].
+        Optional seed gives initial arm joints in FK order, excluding the gripper.
+        """
+        options = {} if arm is None else {"arm": arm}
+        if seed is not None:
+            options["seed"] = seed
+        return request(root, "solve_ik", x=x, y=y, z=z, yaw=yaw, quat_wxyz=quat_wxyz, **options)["data"]
 
     def move_j(points: list[list[float]]) -> CallToolResult:
         """Interpolate absolute joint waypoints using the layout in get_robot_spec. Returns final state and RGB."""
@@ -91,10 +105,12 @@ def create_server(root, tools):
         """
         return observation("execute", actions=[a.model_dump() for a in actions])
 
-    for func in (run, view_image, observe, observe_goal, get_robot_spec, get_robot_state, solve_ik,
+    for func in (run, view_image, observe, observe_goal, get_robot_spec, get_robot_state, solve_fk,
                  move_j, move_l, move_xyzyaw, gripper, execute):
         if func.__name__ in tools:
             server.add_tool(func)
+    if "solve_ik" in tools:
+        server.add_tool(seeded_ik if "solve_fk" in tools else solve_ik, name="solve_ik")
     return server
 
 

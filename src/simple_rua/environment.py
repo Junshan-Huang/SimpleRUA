@@ -10,12 +10,15 @@ from dataclasses import dataclass, field
 from threading import Event as StopEvent
 from typing import TYPE_CHECKING, Protocol
 
+from .system import host
+
 if TYPE_CHECKING:
     from numpy import ndarray
 
 bridge_call = ContextVar("bridge_call", default=None)  # Private, never part of tool arguments.
 
 MOTIONS = ("move_j", "move_l", "move_xyzyaw", "gripper")
+KINEMATICS = ("solve_fk", "solve_ik")
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,7 @@ class TaskSpec:
             raise ValueError("Expected task_id and a positive fps")
         if not (self.instruction or "").strip() and self.goal is None:
             raise ValueError("Expected an instruction or a goal image")
-        unknown = set(self.tools) - {*MOTIONS, "solve_ik"}
+        unknown = set(self.tools) - {*MOTIONS, *KINEMATICS}
         if unknown:
             raise ValueError(f"Unsupported robot tools: {sorted(unknown)}")
         for image in (self.start,) if self.goal is None else (self.start, self.goal):
@@ -73,7 +76,7 @@ class Frame:
     moving: bool = False
     paused_ns: int = 0               # Cumulative excluded duration on this clock
     wall_ns: int = field(default_factory=time.time_ns)
-    mono_ns: int = field(default_factory=time.monotonic_ns)
+    mono_ns: int = field(default_factory=host.frame_clock)
     gripper_gap_m: float | None = None  # Optional replay measurement, independent of state keys
     host: dict | None = None          # Private monotonic timestamps, never part of state
     target_ns: int | None = None     # Optional independent presentation and scoring clock

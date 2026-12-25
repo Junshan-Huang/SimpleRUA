@@ -1,4 +1,5 @@
 """Supervise one environment, one agent session and their shared timeline."""
+import itertools
 import json
 import os
 import re
@@ -17,15 +18,27 @@ from .agents import HARNESSES, Opening
 from .environment import Environment, Event
 from .recording.capture import Recorder, write_line
 from .recording.requests import export_requests
-from .tools import sandbox
+from .system import host
 from .tools.bridge import Bridge
+
+
+class EpisodeInterrupted(InterruptedError):
+    """The runner received a signal and finalized its partial recording."""
+
+    def __init__(self, signum, out):
+        super().__init__(f"Episode interrupted. Partial replay saved in {out}")
+        self.signum = signum
 
 
 def new_folder(output, label):
     slug = re.sub(r"[^\w-]", "-", label)
-    out = Path(output).resolve() / (datetime.now().strftime("%y%m%d-%H%M%S-") + slug)
-    out.mkdir(parents=True, mode=0o700)
-    return out
+    out = first = Path(output).resolve() / (datetime.now().strftime("%y%m%d-%H%M%S-") + slug)
+    for count in itertools.count(2):  # Another command may have started in the same second.
+        try:
+            out.mkdir(parents=True, mode=0o700)
+            return out
+        except FileExistsError:
+            out = first.with_name(f"{first.name}-{count}")
 
 
 def save_images(spec, dest, keys=("start", "goal")):
@@ -71,17 +84,15 @@ def collect(proc, trace, agent, log, harness=None, host_timing=False):
 
 
 def stop_agent(proc, cleanup):
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            proc.wait()
-    # Keep telemetry receivers alive while the CLI flushes final requests.
     try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        if proc.poll() is None:
+            host.terminate_agent(proc)
+        # Keep telemetry receivers alive while the CLI flushes final requests.
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            host.terminate_agent(proc, force=True)
+            proc.wait()
     finally:
         cleanup.close()
 
@@ -101,7 +112,7 @@ def termination(stop):
         stop.set()
 
     if threading.current_thread() is threading.main_thread():
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        for signum in host.interrupt_signals():
             previous[signum] = signal.signal(signum, interrupt)
     try:
         yield received
@@ -136,7 +147,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
             raise ValueError("No scripted policy for this task. Supply a harness or --policy module:function")
         cmd = [sys.executable, "-uB", "-m", "simple_rua.agents.scripted", str(out), policy, *sorted(bridge.allowed)]
     elif harness is not None:
-        sandbox.check(out)
+        bridge.run_command = host.prepare_shell(out, cleanup)
     else:
         raise ValueError(f"Unknown agent {agent!r}")
     invocation = dict(format=3, agent=agent, model=model, effort=effort, start_ns=time.time_ns(),
@@ -145,7 +156,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                       goal=spec.goal is not None, metadata=spec.metadata)
     with (trace / "session.jsonl").open("x") as events, (trace / "stderr.log").open("x") as err, \
             Recorder(out, spec) as recorder, ThreadPoolExecutor(1) as pool, termination(stop) as signals, \
-            bridge.serve() as server:
+            bridge.serve() as server, host.steady_timers(spec.fps):
         try:
             stream = driver.stream(stop, server, recorder, bridge) if driver else env.stream(stop)
             for sample in stream:
@@ -177,9 +188,8 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                     break
                 if proc is None and not stop.is_set():
                     log("agent.start", source=agent)
-                    proc = subprocess.Popen(cmd, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
-                                            cwd=out / "work" if agent != "scripted" else None,
-                                            start_new_session=True, env=proc_env)
+                    proc = host.launch_agent(cmd, cleanup, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
+                                             cwd=out / "work" if agent != "scripted" else None, env=proc_env)
                     if spec.metadata.get("host_timing"):
                         log("agent.spawned", source=agent, pid=proc.pid)
                     future = pool.submit(collect, proc, trace, agent, log, harness,
@@ -206,7 +216,7 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
             status = "agent_error"
         log("agent.exit", source=agent, code=code, status=status)
         (trace / "exit.json").write_text(json.dumps(dict(wall_ns=time.time_ns(), code=code, status=status)))
-        result = recorder.finish(status, code)
+        result = recorder.finish(status, code, signum=signals[0] if signals else None)
         if harness and proc is not None and spec.metadata.get("host_timing", 0) >= 2:
             usage = export_requests(harness, trace, trace, proc.pid)
             complete = usage["by_status"].get("completed", 0)
@@ -217,13 +227,17 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
 
 
 def run_episode(env: Environment, *, output=Path("output"), agent="scripted", policy=None,
-                model=None, effort=None, run_dir=None):
+                model=None, effort=None, run_dir=None, live=False):
     """Run a freshly constructed environment. Return the completed run folder."""
-    with ExitStack() as cleanup:
+    with ExitStack() as services, ExitStack() as cleanup:
         cleanup.callback(env.close)
+        cleanup.enter_context(host.awake())
         out = run_dir or new_folder(output, env.spec.task_id)
         for name in ("work", "obs", "trace", "video"):
             (out / name).mkdir(mode=0o700)
+        if live:
+            from .replay.live import viewer
+            services.enter_context(viewer(out))
         save_images(env.spec, out / "obs", keys=("goal",))
         harness = None
         if agent != "scripted":
@@ -233,27 +247,23 @@ def run_episode(env: Environment, *, output=Path("output"), agent="scripted", po
                 raise ValueError("policy requires the scripted agent")
             harness = HARNESSES[agent](out, model, effort, stack=cleanup)
         result = supervise(out, env, agent, policy, model, effort, cleanup, harness=harness)
-    from .replay.export import build
-    build(out, require_mp4=False)
+        # Release the station before exporting. The viewer can still show the final frames.
+        cleanup.close()
+        from .replay.export import build
+        build(out, require_mp4=False)
     if result["status"] == "agent_error":
         raise RuntimeError(f"Agent exited with {result['exit_code']}. See {out / 'trace/stderr.log'}")
     if result["status"] == "interrupted":
-        raise InterruptedError(f"Episode interrupted. Partial replay saved in {out}")
+        raise EpisodeInterrupted(result["signal"], out)
     return out
 
 
 def launch_detached(out, argv, session_env=()):
-    """Run the same CLI in a user service without losing environment options."""
-    unit = f"simple-rua-{out.name}"
+    """Run the same CLI after this terminal closes without losing environment options."""
     log = out / "runner.log"
-    env = [f"--setenv={key}" for key in ("PATH", *session_env) if key in os.environ]
-    subprocess.run([
-        "systemd-run", "--user", "--collect", "--quiet", f"--unit={unit}",
-        f"--working-directory={Path.cwd()}", f"--setenv=PYTHONPATH={source_path()}",
-        f"--property=StandardOutput=append:{log}", "--property=StandardError=inherit",
-        *env, sys.executable, "-uB", "-m", "simple_rua.runner", str(out), *argv,
-    ], check=True)
-    print(f"{unit}.service", log, sep="\n", flush=True)
+    job = host.detach([sys.executable, "-uB", "-m", "simple_rua.runner", str(out), *argv],
+                      unit=f"simple-rua-{out.name}", log=log, pythonpath=source_path(), forward=session_env)
+    print(job, log, sep="\n", flush=True)
 
 
 if __name__ == "__main__":

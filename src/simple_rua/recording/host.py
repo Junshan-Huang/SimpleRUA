@@ -2,7 +2,8 @@
 import json
 import os
 from functools import partial
-from tempfile import NamedTemporaryFile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from simple_rua.agents import HARNESSES
 
@@ -216,7 +217,7 @@ def write_host_events(run, path=None, *, extra=None, finish=None):
         total += len(batch)
         batch.clear()
 
-    with NamedTemporaryFile(dir=path.parent) as tmp:
+    with TemporaryDirectory(dir=path.parent) as directory, (Path(directory) / "staged.tmp").open("xb") as tmp:
         with pq.ParquetWriter(tmp, schema, compression="zstd", write_page_checksum=True,
                               column_encoding={k:"DELTA_BINARY_PACKED" for k in ("id","start_ns","end_ns")},
                               use_dictionary=["kind","name","outcome","pid"]) as writer:
@@ -257,6 +258,7 @@ def write_host_events(run, path=None, *, extra=None, finish=None):
                 flush()
         tmp.flush()
         os.fsync(tmp.fileno())
+        tmp.close()
         with pq.ParquetFile(tmp.name, page_checksum_verification=True) as check:
             if sum(len(b) for b in check.iter_batches()) != total:
                 raise ValueError("Incomplete host event index")

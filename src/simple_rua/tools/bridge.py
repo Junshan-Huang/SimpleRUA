@@ -3,33 +3,24 @@ import io
 import itertools
 import json
 import os
-import socket
+import secrets
 import socketserver
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from functools import partial
 
 from simple_rua.environment import MOTIONS, MotionResult, bridge_call
+from simple_rua.system import host
 
 from . import sandbox
 
 
-@contextmanager
-def endpoint(root):
-    # Keep AF_UNIX paths short even when the output directory is deeply nested.
-    fd = os.open(Path(root) / "trace", os.O_DIRECTORY)
-    try:
-        yield f"/proc/self/fd/{fd}/robot.sock"
-    finally:
-        os.close(fd)
-
-
 def request(root, tool, *, _rpc=None, **args):
     sender = dict(rpc_id=str(_rpc), client_pid=os.getpid(), sent_ns=time.monotonic_ns())
-    with socket.socket(socket.AF_UNIX) as s, endpoint(root) as path:
-        s.settimeout(95)
-        s.connect(path)
+    with host.control_client(root, timeout=95) as (s, token):
+        if token is not None:
+            sender["token"] = token
         s.sendall(json.dumps([tool, args, sender], allow_nan=False).encode() + b"\n")
         with s.makefile("rb") as stream:
             reply = json.loads(stream.readline())
@@ -44,13 +35,14 @@ class Bridge:
         self.root, self.env, self.log = root, env, log
         self.timing = env.spec.metadata.get("host_timing", 0) >= 2
         self.allowed = {"observe", "get_robot_spec", "view_image", *env.spec.tools}
+        self.run_command = partial(sandbox.run, root)
         if callable(getattr(env, "validate_actions", None)):
             self.allowed.add("execute")
         if env.spec.goal is not None:
             self.allowed.add("observe_goal")
         if shell:
             self.allowed.add("run")
-        else:
+        if not shell or env.spec.metadata.get("backend") == "real_robot":
             self.allowed.add("get_robot_state")
         self.changed = threading.Condition()
         self.max_age = 3_000_000_000 // env.spec.fps
@@ -150,7 +142,7 @@ class Bridge:
         if tool == "run":
             meta["shell_start_ns"] = time.monotonic_ns()
             try:
-                return dict(data=sandbox.run(self.root, args["cmd"]))
+                return dict(data=self.run_command(args["cmd"]))
             finally:
                 meta["shell_end_ns"] = time.monotonic_ns()
         if tool == "get_robot_spec":
@@ -209,6 +201,11 @@ class Bridge:
             def handle(self):
                 self.connection.settimeout(5)
                 tool, args, sender = json.loads(self.rfile.readline(1024 * 1024))
+                if token is not None:
+                    supplied = sender.pop("token", None)
+                    if not isinstance(supplied, str) or not secrets.compare_digest(supplied.encode(), token.encode()):
+                        self.wfile.write(b'{"error":"Unauthorized"}\n')
+                        return
                 result = bridge.call(tool, args, sender)
                 try:
                     self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
@@ -217,17 +214,14 @@ class Bridge:
                 except (BrokenPipeError, ConnectionResetError):
                     bridge.log("tool.disconnected", tool=tool)
 
-        with endpoint(self.root) as path, socketserver.UnixStreamServer(path, Handler) as server:
+        with host.control_server(self.root, Handler) as (server, token):
             if self.driver:
                 # Keep all simulation and rendering on the caller thread.
                 def propagate(request, address):
                     raise
                 server.handle_error = propagate
                 server.timeout = .03
-                try:
-                    yield server
-                finally:
-                    Path(path).unlink()
+                yield server
                 return
             thread = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
             thread.start()
@@ -239,4 +233,3 @@ class Bridge:
                     self.changed.notify_all()
                 server.shutdown()
                 thread.join()
-                Path(path).unlink()

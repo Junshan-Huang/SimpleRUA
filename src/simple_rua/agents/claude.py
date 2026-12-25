@@ -1,9 +1,9 @@
 import base64
 import json
 import os
-from pathlib import Path
 from uuid import uuid4
 
+from simple_rua.system import host
 from .base import Harness, Launch, Opening, stream_json_events, stream_json_submitted
 
 
@@ -146,7 +146,7 @@ class Claude(Harness):
             mode = "--bare"
             env["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
         else:
-            env["CLAUDE_CONFIG_DIR"] = os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home()/".claude"))
+            host.claude_login(env, self.home, self.stack)
         session = str(uuid4())
         argv = ["claude", mode, "-p", "--session-id", session, "--verbose", "--model", self.model, "--output-format", "stream-json",
                 "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config",

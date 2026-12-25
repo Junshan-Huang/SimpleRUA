@@ -2,7 +2,9 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 
+from simple_rua.system import host
 from .base import Harness, Launch, ModelRequest, Opening
 
 
@@ -50,6 +52,8 @@ class Antigravity(Harness):
         robot, tools = self.robot(opening), opening.tools
         prompt = opening.prompt()
         login = not test_url and os.getenv("AGY_USE_LOGIN") == "1"
+        if login and not host.AGY_LOGIN:
+            raise RuntimeError("Use the Gemini API provider. This host does not support AGY_USE_LOGIN.")
         path = self.home / ".gemini/config/mcp_config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         robot.update(enabledTools=sorted(tools), tools={k: {"eager":True} for k in tools})
@@ -67,7 +71,7 @@ class Antigravity(Harness):
             permissions["deny"].remove("read_file(*)")
             settings.write_text(json.dumps(dict(permissions=permissions), indent=2))
             gate = shlex.quote(str(Path(__file__).with_name("agy_permissions.py")))
-            cmd = f"""/usr/bin/python3 -ISB {gate} || echo '{{"decision":"deny"}}'"""
+            cmd = f"""{shlex.quote(sys.executable)} -ISB {gate} || echo '{{"decision":"deny"}}'"""
             hook = dict(matcher=".*", hooks=[dict(type="command", command=cmd, timeout=5)])
             (path.parent / "hooks.json").write_text(json.dumps(dict(robot=dict(PreToolUse=[hook]))))
             paths = [str((self.out / "work" / p).resolve(strict=True)) for p in opening.images]

@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>SimpleRUA Live</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#060c13;display:grid;place-items:center;min-height:100dvh;font-family:Verdana,sans-serif}
+main{position:relative;width:min(100vw,177.77778dvh);aspect-ratio:16/9;background:#101b28;container-type:inline-size}
+canvas,video,img,#status{position:absolute}
+canvas{inset:0;width:100%;height:100%}
+video{left:0;top:8.51852%;width:62.5%;height:83.33333%;object-fit:contain}
+img{top:14.44444%;width:16.66667%;object-fit:contain;background:#09131e}
+#goal{left:64.16667%}#view{left:81.66667%}
+#status{right:1.66667%;top:0;height:8%;display:flex;align-items:center;gap:.5em;
+  color:#ffc477;letter-spacing:.09em;font:bold 1.1cqw Verdana,sans-serif}
+#status::before{content:"";height:.6em;width:.6em;border-radius:50%;background:currentColor}
+#status[data-tag=LIVE]{color:#54e5c4}#status[data-tag=END]{color:#afc3d6}
+#empty{position:absolute;inset:0;display:grid;place-content:center;gap:.7em;text-align:center;
+  font-size:1.65cqw;color:#afc3d6}
+#empty strong{font-size:2.1em;color:#f5f8fc;letter-spacing:-.04em}
+#empty strong span{color:#54e5c4}
+[hidden]{display:none!important}
+</style>
+<main>
+  <video muted playsinline disablepictureinpicture aria-label="Environment camera"></video>
+  <canvas width="1920" height="1080" aria-label="Task, public updates, tool calls and motion feedback"></canvas>
+  <img id="goal" hidden alt="Goal">
+  <img id="view" hidden alt="Latest agent view">
+  <div id="empty"><strong>SimpleRUA <span>Live</span></strong>Waiting for the first camera frame…</div>
+  <div id="status" role="status"></div>
+</main>
+<script>
+'use strict';
+const video = document.querySelector('video');
+const ctx = document.querySelector('canvas').getContext('2d');
+const statusLabel = document.querySelector('#status');
+const empty = document.querySelector('#empty');
+let run, base, source, buffer, after, ended, objectURL;
+
+function status(tag) {
+  statusLabel.dataset.tag = tag;
+  statusLabel.textContent = tag;
+}
+
+function reset(name) {
+  video.pause();
+  video.removeAttribute('src');
+  video.removeAttribute('poster');
+  video.load();
+  if (objectURL) URL.revokeObjectURL(objectURL);
+  source = buffer = objectURL = null;
+  run = name;
+  base = '/live/' + encodeURIComponent(run) + '/';
+  after = -1;
+  ended = false;
+  ctx.clearRect(0, 0, 1920, 1080);
+  document.querySelectorAll('img').forEach(img => img.hidden = true);
+  empty.hidden = false;
+}
+
+function draw(state) {
+  status(state.tag);
+  if (!state.items.length) return;
+  empty.hidden = true;
+  ctx.clearRect(0, 0, 1920, 1080);
+  ctx.textBaseline = 'middle';
+  for (const item of state.items) {
+    ctx.save();
+    if (item.flow) {
+      let cx = item.x;
+      for (const part of item.flow) {
+        ctx.fillStyle = '#' + part.color;
+        ctx.strokeStyle = '#' + part.color;
+        const gap = part.gap ?? 12;
+        if (part.bar) {
+          ctx.fillRect(Math.round(cx), Math.round(item.y - part.h / 2), part.w, part.h);
+          cx += part.w + gap;
+        } else if (part.cross) {
+          const r = part.r || 7;
+          const midX = cx + r;
+          ctx.lineWidth = part.t || 2.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(midX - r, item.y - r);
+          ctx.lineTo(midX + r, item.y + r);
+          ctx.moveTo(midX + r, item.y - r);
+          ctx.lineTo(midX - r, item.y + r);
+          ctx.stroke();
+          cx += 2 * r + gap;
+        } else {
+          const family = part.mono ? 'Menlo, "DejaVu Sans Mono", monospace' : 'Verdana, "DejaVu Sans", sans-serif';
+          ctx.font = (part.bold ? 'bold ' : '') + part.size * .86 + 'px ' + family;
+          ctx.textAlign = 'left';
+          const width = Math.min(ctx.measureText(part.text).width, part.max_width ?? Infinity);
+          ctx.fillText(part.text, cx, item.y, width);
+          cx += width + gap;
+        }
+      }
+      ctx.restore();
+      continue;
+    }
+    ctx.fillStyle = '#' + item.color;
+    ctx.strokeStyle = '#' + item.color;
+    if (item.alpha) {
+      ctx.globalAlpha = 1 - parseInt(item.alpha, 16) / 255;
+    }
+    if (item.cross) {
+      ctx.lineWidth = item.t || 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(item.x - item.r, item.y - item.r);
+      ctx.lineTo(item.x + item.r, item.y + item.r);
+      ctx.moveTo(item.x + item.r, item.y - item.r);
+      ctx.lineTo(item.x - item.r, item.y + item.r);
+      ctx.stroke();
+    } else if ('w' in item) {
+      ctx.fillRect(item.x, item.y, item.w, item.h);
+    } else {
+      const family = item.mono ? 'Menlo, "DejaVu Sans Mono", monospace' : 'Verdana, "DejaVu Sans", sans-serif';
+      ctx.font = (item.bold ? 'bold ' : '') + item.size * .86 + 'px ' + family;
+      ctx.textAlign = item.right ? 'right' : 'left';
+      const taskColumn = !state.goal && item.x === 1232 && item.y < 420;
+      ctx.fillText(item.text, item.x, item.y, item.right || taskColumn ? 320 : 1910 - item.x);
+    }
+    ctx.restore();
+  }
+  for (const key of ['view', 'goal']) {
+    const img = document.getElementById(key);
+    img.hidden = !state[key];
+    img.style.height = (state.height / 10.8) + '%';
+    if (!img.hidden && img.getAttribute('src') !== base + state[key]) img.src = base + state[key];
+  }
+}
+
+async function fetchLive(path) {
+  const response = await fetch(path, {cache:'no-store', signal:AbortSignal.timeout(3000)});
+  if (!response.ok) throw new Error(String(response.status));
+  return response;
+}
+
+function once(target, name) {
+  return new Promise((resolve, reject) => {
+    const controller = new AbortController();
+    const opts = {signal:controller.signal};
+    const timer = setTimeout(() => finish(reject), 3000);
+    function finish(callback) {
+      clearTimeout(timer);
+      controller.abort();
+      callback();
+    }
+    target.addEventListener(name, () => finish(resolve), opts);
+    target.addEventListener('error', () => finish(reject), opts);
+  });
+}
+
+async function append(bytes) {
+  buffer.appendBuffer(bytes);
+  await once(buffer, 'updateend');
+}
+
+async function media(state) {
+  if (ended) return;
+  if (video.error) throw new Error(video.error.message);
+  if (!buffer) {
+    video.poster = base + 'start.png';
+    const header = await (await fetchLive(base + 'init.mp4')).arrayBuffer();
+    if (!header.byteLength) return;
+    const bytes = new Uint8Array(header);
+    const offset = bytes.findIndex((v,i) => v === 97 && bytes[i+1] === 118 && bytes[i+2] === 99 && bytes[i+3] === 67);
+    if (offset < 0) throw new Error('Missing AVC configuration');
+    const codec = Array.from(bytes.slice(offset+5, offset+8), n => n.toString(16).padStart(2,'0')).join('');
+    const type = 'video/mp4; codecs="avc1.' + codec + '"';
+    if (!MediaSource.isTypeSupported(type)) {
+      status('VIDEO UNSUPPORTED');
+      return;
+    }
+    source = new MediaSource();
+    video.src = objectURL = URL.createObjectURL(source);
+    await once(source, 'sourceopen');
+    buffer = source.addSourceBuffer(type);
+    await append(header);
+  }
+  const response = await fetchLive(base + 'media/' + after);
+  const data = await response.arrayBuffer();
+  if (data.byteLength) {
+    await append(data);
+    after = Number(response.headers.get('X-Fragment'));
+  }
+  const ranges = buffer.buffered;
+  if (!ranges.length) return;
+  const start = ranges.start(ranges.length - 1), edge = ranges.end(ranges.length - 1);
+  if (state.ended) {
+    source.endOfStream();
+    video.pause();
+    video.currentTime = Math.max(start, edge - .001);
+    ended = true;
+    return;
+  }
+  // Resume at the live edge after joining late or sleeping in a background tab.
+  if (video.currentTime < start || edge - video.currentTime > .7)
+    video.currentTime = Math.max(start, edge - .3);
+  if (video.paused) video.play().catch(() => {});
+  if (video.currentTime - ranges.start(0) > 30) {
+    buffer.remove(0, video.currentTime - 10);
+    await once(buffer, 'updateend');
+  }
+}
+
+async function follow() {
+  let delay = 100;
+  try {
+    const query = run && !ended ? '?' + new URLSearchParams({run, ms:Math.round(video.currentTime * 1000)}) : '';
+    const state = await (await fetchLive('/live/state' + query)).json();
+    if (state.run !== run) reset(state.run);
+    draw(state);
+    if (state.items.length) {
+      if (window.MediaSource) await media(state);
+      else status('VIDEO UNSUPPORTED');
+    }
+    if (!run || ended) delay = 500;
+  } catch {
+    if (!ended) {
+      status('OFFLINE');
+      if (video.error || source?.readyState === 'closed' || buffer?.updating || (source && !buffer)) reset(run);
+    }
+    delay = 1000;
+  }
+  setTimeout(follow, delay);
+}
+follow();
+</script>
+</html>

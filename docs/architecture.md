@@ -26,7 +26,8 @@ SimpleRUA runs a robot agent, records a continuous camera stream and makes the e
 | [environment.py](../src/simple_rua/environment.py) | The public Python protocol and records passed across it |
 | [real_robot.py](../src/simple_rua/real_robot.py) | Read-only by default. Wraps local sensor and controller calls, emits motion events and matches feedback to exposure times |
 | [runner.py](../src/simple_rua/runner.py) | Start the environment stream before the agent, run one episode, drain workers and finalize the recording |
-| [tools](../src/simple_rua/tools/) | MCP schemas, local control bridge, latest public observation and sandboxed tools |
+| [tools](../src/simple_rua/tools/) | MCP schemas, request handling, public observations, command I/O and PNG validation |
+| [system](../src/simple_rua/system/) | Select the host once. Each backend owns the native operations for one operating system |
 | [agents](../src/simple_rua/agents/) | Launch a [native CLI](agents.md) or a trusted MCP baseline and collect public messages |
 | [recording](../src/simple_rua/recording/) | Clock mapping, RGB encoding, frame index and environment reports |
 | [replay](../src/simple_rua/replay/) | Check timestamps, assemble the timeline, serve the web viewer and export an annotated MP4 |
@@ -37,11 +38,30 @@ SimpleRUA runs a robot agent, records a continuous camera stream and makes the e
 
 The two bundled environments share a Panda implementation. The external example lives outside both installable Python packages. The wheel includes the bundled resources. Only a selected environment imports its simulator.
 
+## Host boundaries
+
+The runner, the MCP bridge and `doctor` import `host` from `simple_rua.system`. The [selector](../src/simple_rua/system/__init__.py) loads one backend. Each backend owns its implementation, including calls that happen to be identical on two systems. A change to macOS can be tested without changing Linux code.
+
+| Capability | [Linux](../src/simple_rua/system/linux/) | [macOS](../src/simple_rua/system/macos/) | [Windows](../src/simple_rua/system/windows/) |
+| --- | --- | --- | --- |
+| `control_server` and `control_client` | Unix socket via `/proc/self/fd` | Unix socket with a temporary alias for long paths | Loopback TCP with a per-run token |
+| Agent lifetime and cancellation | Process group | Process group with macOS exit handling | Job Object and process group |
+| `detach` | User systemd service | New session with terminal camera permissions | Background process without a console |
+| `prepare_shell` | Landlock and systemd per command | Seatbelt and a process supervisor per command | One AppContainer per session with a job per command |
+| Image reads | Directory descriptors and no-follow opens | Directory descriptors and no-follow opens | Single filename and reparse point checks |
+| Time and power | Monotonic clock | Mach thread policy and `caffeinate` | Precise interrupt clock when the default clock is coarse |
+| Live viewer | Parent PID and lower priority | Parent PID and lower priority | Process handle and disabled address reuse |
+| Native CLI setup | Per-run home and directory sync checks | Per-run home, sync checks and Keychain access | Per-run profile, AppData and UTF-8 MCP |
+
+Keep scheduling, tool permissions, station capabilities and recording formats in the shared code. A transport supplies the connection and an optional token. The bridge verifies the token before dispatch and omits it from logs. A native agent receives the session's command function only after sandbox preflight succeeds. Scripted policies use the same observation and motion path without a shell.
+
+Develop a feature on a short-lived branch from the common development line. Change the affected host directories together with their tests. For a new host operation, implement it in all three directories and exercise the same caller on each CI host. Run the [hardware-free checks](../README.md#platform-checks) before bringing a change back.
+
 ## Connect an environment
 
-For a local robot, follow the [station integration guide](real_robot.md) and [Linux checks](linux.md). The guide starts with a read-only camera probe in a separate directory and covers controller feedback, fault handling and the dual YAM observation layout.
+For a single physical arm, follow the [deployment guide](real_robot.md). The [dual YAM example](primitives.md#dual-yam-in-aspictured) uses a separate benchmark interface. Check the local requirements for [Linux](linux.md), [macOS](macos.md) or [Windows](../README.md#native-windows-setup).
 
-On Linux with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
+On Linux or macOS with Python 3.11 and FFmpeg installed, use the CPU example from a checkout.
 
 ```sh
 python -m pip install -e '.[run]'
@@ -49,7 +69,7 @@ PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --config '{"seed
 simple-rua replay
 ```
 
-The default scripted agent reads the camera through MCP, locates three pads and computes its own joint targets. To try Codex, configure its CLI and the Linux sandbox first. Model calls can incur charges.
+The default scripted agent reads the camera through MCP, locates three pads and computes its own joint targets. To try Codex, configure its CLI and check the sandbox with `simple-rua doctor --agent codex` first. Model calls can incur charges.
 
 ```sh
 PYTHONPATH="$PWD/examples" simple-rua run --env planar_arm:make --agent codex --effort medium
@@ -84,7 +104,7 @@ simple-rua run --env organize_it --task oi_0777 --agent codex --detach
 
 1. **Construct** a fresh environment with a `TaskSpec` in `env.spec`. Supply the task ID, robot conventions, starting RGB image, integer camera rate and supported robot tools. Provide an instruction, a goal image or both. Use `instruction=None` for an image-only task. Omit the goal to remove `observe_goal` and the goal panel. The `robot` field accepts a description or a public dictionary of specifications and limits. Keep recording metadata separate. Resources must be releasable even if only `render` runs.
 2. **Stream** frames and events from `stream(stop)`. The runner consumes this iterator continuously on the main thread. Advance physics independently of calls. Yield fresh RGB on the first frame and at motion boundaries. The agent starts once the first sample is available. Stop when the supplied event is set, draining any pending pause or motion records.
-3. **Execute** one command at a time in `execute(tool, arguments)` on a separate thread. Reject invalid requests before moving. Return a public dictionary for scripted `get_robot_state` or `solve_ik` and a `MotionResult` for a motion. To support ordered lists, implement `validate_actions(actions)`. Check the entire list without moving and raise `ValueError` on invalid input. The bridge then calls the same single-command method for each primitive until completion or failure. See [robot tools](primitives.md).
+3. **Execute** one command at a time in `execute(tool, arguments)` on a separate thread. Reject invalid requests before moving. Return a public dictionary for `get_robot_state`, `solve_fk` or `solve_ik` and a `MotionResult` for a motion. On physical stations native agents may also read the latest fresh state without requesting an image. Expose kinematics through the station’s declared tools. To support ordered lists, implement `validate_actions(actions)`. Check the entire list without moving and raise `ValueError` on invalid input. The bridge then calls the same single-command method for each primitive until completion or failure. See [robot tools](primitives.md).
 4. **Report** task progress by attaching an optional `Evaluation` to a frame. The environment may leave success unknown, change it over time or explicitly terminate. SimpleRUA records the supplied values. A normal agent exit ends the session without changing the environment's verdict.
 5. **Close** workers and unblock any pending `execute` call in `close()`. The runner calls it on completion, interruption and startup failure after the factory returns.
 
