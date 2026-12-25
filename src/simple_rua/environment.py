@@ -3,6 +3,7 @@
 Create a fresh environment for each episode. Only task instructions, robot
 conventions, public state, pixels and execute() responses reach the agent.
 """
+import sys
 import time
 from collections.abc import Iterator
 from contextvars import ContextVar
@@ -12,6 +13,18 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from numpy import ndarray
+
+# GetTickCount64 on Python 3.11 can assign identical PTS to consecutive
+# frames. Use the precise interrupt clock on the same Windows boot timeline.
+_frame_clock = time.monotonic_ns
+if sys.platform == "win32" and time.get_clock_info("monotonic").implementation == "GetTickCount64()":
+    import ctypes
+
+    def _frame_clock():
+        value = ctypes.c_ulonglong()
+        ctypes.windll.kernelbase.QueryInterruptTimePrecise(ctypes.byref(value))
+        return value.value * 100
+
 
 bridge_call = ContextVar("bridge_call", default=None)  # Private, never part of tool arguments.
 
@@ -73,7 +86,7 @@ class Frame:
     moving: bool = False
     paused_ns: int = 0               # Cumulative excluded duration on this clock
     wall_ns: int = field(default_factory=time.time_ns)
-    mono_ns: int = field(default_factory=time.monotonic_ns)
+    mono_ns: int = field(default_factory=_frame_clock)
     gripper_gap_m: float | None = None  # Optional replay measurement, independent of state keys
     host: dict | None = None          # Private monotonic timestamps, never part of state
     target_ns: int | None = None     # Optional independent presentation and scoring clock

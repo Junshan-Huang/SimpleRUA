@@ -42,6 +42,11 @@ def create_server(root, tools):
         """
         return request(root, "run", cmd=cmd)["data"]
 
+    if sys.platform == "win32":
+        run.__doc__ = ("Run BusyBox sh in this episode's work directory, 30s, 64 KiB output. "
+                       "Use python3 with NumPy, SciPy and Pillow. Read ../obs/*.png. "
+                       "Write scripts and PNGs in the current directory. No network.")
+
     def view_image(path: str) -> Image:
         """Show a PNG relative to work, including an observation's ../obs/ image_path."""
         return image(request(root, "view_image", path=path))

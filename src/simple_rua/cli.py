@@ -28,6 +28,24 @@ def check_agent(agent):
     from .tools.bridge import endpoint
 
     print("Host", platform.system(), platform.machine(), platform.release())
+    if sys.platform == "win32":
+        if agent != "scripted":
+            if not shutil.which(agent):
+                raise RuntimeError(f"Missing {agent} on PATH")
+            from contextlib import ExitStack
+            from .tools.win_analysis import Analysis
+            with TemporaryDirectory() as folder, ExitStack() as stack:
+                for name in ("obs", "work", "trace"):
+                    (Path(folder) / name).mkdir()
+                Analysis(Path(folder), stack)
+            print("AppContainer Python analysis OK")
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            with socket.create_connection(server.getsockname(), timeout=2):
+                server.accept()[0].close()
+        print("Loopback control socket OK")
+        return
     if sys.platform != "linux":
         raise RuntimeError("Live MCP control uses Linux /proc/self/fd and Unix sockets")
     with TemporaryDirectory() as temp:
@@ -76,7 +94,7 @@ def main(argv=None, *, run_dir=None):
     run.add_argument("--policy", help="Scripted MCP policy as module:function")
     run.add_argument("--model", help="Native CLI model ID")
     run.add_argument("--effort", help="Reasoning effort if the selected CLI supports it")
-    run.add_argument("--detach", action="store_true", help="Run under user systemd")
+    run.add_argument("--detach", action="store_true", help="Run in the background")
     args = parser.parse_args(argv)
     if args.command == "replay":
         from .replay.server import serve

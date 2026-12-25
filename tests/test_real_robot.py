@@ -190,6 +190,12 @@ class StationTests(unittest.TestCase):
         with patch("simple_rua.tools.sandbox.check") as shell, patch("shutil.which", return_value="/bin/cli"):
             check_agent("scripted")
             shell.assert_not_called()
+            if os.name == "nt":
+                with patch("simple_rua.tools.win_analysis.Analysis") as analysis:
+                    check_agent("codex")
+                    analysis.assert_called_once()
+                shell.assert_not_called()
+                return
             check_agent("codex")
             shell.assert_called_once()
 

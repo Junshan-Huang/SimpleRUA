@@ -118,6 +118,14 @@ def read_image(root: Path, path: str) -> bytes:
     parts = p.parts[1:] if p.parts[:2] == ("..", "obs") else ("work", *p.parts)
     if len(parts) < 2 or ".." in parts:
         raise ValueError("Images must be in work or ../obs")
+    if os.name == "nt":
+        from .win_analysis import read_file
+        if len(parts) != 2 or p.drive or p.root:
+            raise ValueError("Use a PNG directly in work or ../obs")
+        data = read_file(root / parts[0], parts[1], 16 * 1024 * 1024)
+        if len(data) > 16 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Expected a PNG of at most 16 MiB")
+        return data
     flags = os.O_NOFOLLOW | os.O_RDONLY
     parent = os.open(root, flags | os.O_DIRECTORY)
     try:

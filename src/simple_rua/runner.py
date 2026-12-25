@@ -70,17 +70,46 @@ def collect(proc, trace, agent, log, harness=None, host_timing=False):
     return code
 
 
+def launch_agent(cmd, cleanup, **kwargs):
+    if os.name != "nt":
+        return subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    import uuid
+    import win32job
+
+    # Own the CLI and its MCP descendants for cancellation and early termination.
+    job = win32job.CreateJobObject(None, uuid.uuid4().hex)
+    cleanup.callback(job.Close)
+    info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+    info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
+    proc = subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, **kwargs)
+    try:
+        win32job.AssignProcessToJobObject(job, int(proc._handle))
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        raise
+    return proc
+
+
 def stop_agent(proc, cleanup):
     if proc.poll() is None:
         try:
-            os.killpg(proc.pid, signal.SIGTERM)
+            if os.name == "nt":
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             proc.wait()
     # Keep telemetry receivers alive while the CLI flushes final requests.
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+        if os.name == "nt":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
     finally:
         cleanup.close()
@@ -136,7 +165,11 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
             raise ValueError("No scripted policy for this task. Supply a harness or --policy module:function")
         cmd = [sys.executable, "-uB", "-m", "simple_rua.agents.scripted", str(out), policy, *sorted(bridge.allowed)]
     elif harness is not None:
-        sandbox.check(out)
+        if os.name == "nt":
+            from .tools.win_analysis import Analysis
+            bridge.analysis = Analysis(out, cleanup)
+        else:
+            sandbox.check(out)
     else:
         raise ValueError(f"Unknown agent {agent!r}")
     invocation = dict(format=3, agent=agent, model=model, effort=effort, start_ns=time.time_ns(),
@@ -177,9 +210,8 @@ def supervise(out, env, agent, policy, model, effort, cleanup, *, harness=None, 
                     break
                 if proc is None and not stop.is_set():
                     log("agent.start", source=agent)
-                    proc = subprocess.Popen(cmd, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
-                                            cwd=out / "work" if agent != "scripted" else None,
-                                            start_new_session=True, env=proc_env)
+                    proc = launch_agent(cmd, cleanup, stdin=proc_stdin, stdout=subprocess.PIPE, stderr=err,
+                                        cwd=out / "work" if agent != "scripted" else None, env=proc_env)
                     if spec.metadata.get("host_timing"):
                         log("agent.spawned", source=agent, pid=proc.pid)
                     future = pool.submit(collect, proc, trace, agent, log, harness,
@@ -244,6 +276,14 @@ def run_episode(env: Environment, *, output=Path("output"), agent="scripted", po
 
 def launch_detached(out, argv, session_env=()):
     """Run the same CLI in a user service without losing environment options."""
+    if os.name == "nt":
+        with (out / "runner.log").open("xb") as log:
+            proc = subprocess.Popen([sys.executable, "-uB", "-m", "simple_rua.runner", str(out), *argv],
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    env=dict(os.environ, PYTHONPATH=source_path()),
+                                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+        print(f"PID {proc.pid}", out / "runner.log", flush=True)
+        return 0
     unit = f"simple-rua-{out.name}"
     log = out / "runner.log"
     env = [f"--setenv={key}" for key in ("PATH", *session_env) if key in os.environ]

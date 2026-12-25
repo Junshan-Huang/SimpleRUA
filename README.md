@@ -72,6 +72,18 @@ simple-rua replay                  # open http://127.0.0.1:8765
 
 A scripted policy steers a two-link arm across pads A, B and C, and the replay shows the score climb **0 → 10 → 20 → 30**. To watch a model do it instead, add `--agent codex`.
 
+### Native Windows setup
+
+On x64 Windows with Python 3.11 and `uv` on `PATH`, run the same hardware-free example from the checkout root in PowerShell.
+
+```powershell
+python setup_windows.py
+.\rua.cmd run --env planar_arm:make
+.\rua.cmd replay
+```
+
+The installer creates a virtual environment, installs the runtime and recording dependencies, and checks the BusyBox download against its pinned checksum. Use `.\rua.cmd` in place of `simple-rua` on Windows. To check a native CLI and the AppContainer shell without calling a model, run `.\rua.cmd doctor --agent codex`. The shell includes Python, NumPy, SciPy and Pillow. Install any hardware SDK separately for your [local station](docs/real_robot.md).
+
 ## Robot motion tools
 
 These examples show the bundled Panda's four motion tools in Python notation. The coordinates and joint targets belong to that simulated scene. Use the [deployment guide](docs/real_robot.md) for physical hardware.
@@ -245,7 +257,7 @@ With the simulator installed and Codex signed in, run the vanity table demo show
 simple-rua run --env organize_it --task oi_0777 --agent codex
 ```
 
-Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. The sandboxed shell needs Linux x86-64, a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the shell on your host, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
+Install your chosen CLI on `PATH` and run `simple-rua doctor` to check that SimpleRUA can find it. On [Windows](#native-windows-setup), the shell uses AppContainer. On Linux x86-64, it needs a systemd user session and Landlock ABI 4 or newer. It automatically uses device ioctl restrictions on ABI 5+ and signal and abstract Unix socket isolation on ABI 6+. To test the Linux shell, run `SIMPLE_RUA_SANDBOX_TESTS=1 python -m unittest discover -s tests -p test_sandbox.py -v` from the checkout.
 
 | Agent | Setup | Opening images |
 |---|---|---|
@@ -266,7 +278,7 @@ simple-rua run --env organize_it --task oi_0777 --agent opencode --model "$OPENC
 simple-rua run --env organize_it --task oi_0777 --agent qwen --model "$QWEN_MODEL"
 ```
 
-Use `--detach` to keep running under user systemd. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
+Use `--detach` to run in the background on Windows or under user systemd on Linux. Panda supports `--gripper linear140` (default, 140 mm) and `--gripper panda80` (80 mm). See [native agents](docs/agents.md) for session handling and the adapter interface.
 
 > [!NOTE]
 > Native agents send images and tool results to the configured model endpoint and may incur charges. Check `trace/` for private data before sharing a run.

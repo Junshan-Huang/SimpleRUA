@@ -112,7 +112,12 @@ class Harness(ABC):
 
     def environment(self):
         self.home.mkdir(exist_ok=True)
-        return dict(PATH=self.cli_path, HOME=str(self.home), TMPDIR=str(self.out), LANG="C.UTF-8", CI="1",
+        windows = {}
+        if os.name == "nt":
+            windows = {k: os.environ[k] for k in ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT") if k in os.environ}
+            windows.update(USERPROFILE=str(self.home), APPDATA=str(self.home / "AppData/Roaming"),
+                           LOCALAPPDATA=str(self.home / "AppData/Local"), TEMP=str(self.out), TMP=str(self.out))
+        return dict(**windows, PATH=self.cli_path, HOME=str(self.home), TMPDIR=str(self.out), LANG="C.UTF-8", CI="1",
                     XDG_CONFIG_HOME=str(self.home/".config"), XDG_CACHE_HOME=str(self.home/".cache"))
 
     def version(self):
@@ -122,6 +127,9 @@ class Harness(ABC):
     def robot(self, opening: Opening):
         args = ["-B", "-m", "simple_rua.tools.robot", str(self.out), *opening.tools]
         env = dict(TMPDIR=str(self.out), PYTHONDONTWRITEBYTECODE="1", PYTHONPATH=str(PACKAGE.parent))
+        if os.name == "nt":
+            args.insert(0, "-P")
+            env.update(PYTHONUTF8="1")
         return dict(command=sys.executable, args=args, env=env)
 
     def mcp_config(self, opening: Opening):

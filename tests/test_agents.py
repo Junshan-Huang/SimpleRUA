@@ -133,12 +133,14 @@ class NativeAgents(unittest.TestCase):
                 self.assertIs(run.call_args.args[0], factory.return_value.return_value)
                 self.assertEqual(run.call_args.kwargs["agent"], "example")
 
+    @unittest.skipIf(os.name == "nt", "systemd service parameters")
     def test_detach_forwards_names_only(self):
         with patch.dict(os.environ, DEEPSEEK_API_KEY="private-value"), patch("subprocess.run") as run:
             launch_detached(self.out, ["run", "--agent", "dsh"], HARNESSES["dsh"].session_env)
             self.assertIn("--setenv=DEEPSEEK_API_KEY", run.call_args.args[0])
             self.assertNotIn("private-value", str(run.call_args))
 
+    @unittest.skipIf(os.name == "nt", "POSIX directory fsync")
     def test_dsh_directory_sync(self):
         with patch("os.fsync", side_effect=OSError(22, "Invalid argument")):
             self.assertFalse(supports_directory_sync(self.out))

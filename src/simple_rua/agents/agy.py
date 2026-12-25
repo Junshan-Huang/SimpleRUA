@@ -50,6 +50,8 @@ class Antigravity(Harness):
         robot, tools = self.robot(opening), opening.tools
         prompt = opening.prompt()
         login = not test_url and os.getenv("AGY_USE_LOGIN") == "1"
+        if login and os.name == "nt":
+            raise RuntimeError("Use the Gemini API provider on Windows. AGY_USE_LOGIN requires Linux hooks.")
         path = self.home / ".gemini/config/mcp_config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         robot.update(enabledTools=sorted(tools), tools={k: {"eager":True} for k in tools})

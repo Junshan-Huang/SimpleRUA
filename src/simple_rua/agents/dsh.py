@@ -17,7 +17,7 @@ class DeepSeek(Harness):
         patch.write_text(json.dumps(dsh_profile(self.robot(opening), self.model, test_url)))
         env["DSH_HOME"] = str(self.home/".dsh")
         # DSH syncs every ancestor of DSH_HOME, including read-only mount points.
-        unsupported = [str(p) for p in self.home.parents if not supports_directory_sync(p)]
+        unsupported = [] if os.name == "nt" else [str(p) for p in self.home.parents if not supports_directory_sync(p)]
         if unsupported:
             env["SIMPLE_RUA_UNSYNCABLE_DIRS"] = json.dumps(unsupported)
             env["NODE_OPTIONS"] = "--import=" + Path(__file__).with_name("dsh_nfs.mjs").as_uri()

@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import socket
+import secrets
 import socketserver
 import threading
 import time
@@ -17,6 +18,9 @@ from . import sandbox
 
 @contextmanager
 def endpoint(root):
+    if os.name == "nt":
+        yield ("127.0.0.1", 0)
+        return
     # Keep AF_UNIX paths short even when the output directory is deeply nested.
     fd = os.open(Path(root) / "trace", os.O_DIRECTORY)
     try:
@@ -27,7 +31,12 @@ def endpoint(root):
 
 def request(root, tool, *, _rpc=None, **args):
     sender = dict(rpc_id=str(_rpc), client_pid=os.getpid(), sent_ns=time.monotonic_ns())
-    with socket.socket(socket.AF_UNIX) as s, endpoint(root) as path:
+    windows = os.name == "nt"
+    with socket.socket(socket.AF_INET if windows else socket.AF_UNIX) as s, endpoint(root) as path:
+        if windows:
+            port, token = (Path(root) / "trace/robot.endpoint").read_text().split(":")
+            path = ("127.0.0.1", int(port))
+            sender["token"] = token
         s.settimeout(95)
         s.connect(path)
         s.sendall(json.dumps([tool, args, sender], allow_nan=False).encode() + b"\n")
@@ -44,6 +53,7 @@ class Bridge:
         self.root, self.env, self.log = root, env, log
         self.timing = env.spec.metadata.get("host_timing", 0) >= 2
         self.allowed = {"observe", "get_robot_spec", "view_image", *env.spec.tools}
+        self.analysis = None
         if callable(getattr(env, "validate_actions", None)):
             self.allowed.add("execute")
         if env.spec.goal is not None:
@@ -150,6 +160,10 @@ class Bridge:
         if tool == "run":
             meta["shell_start_ns"] = time.monotonic_ns()
             try:
+                if os.name == "nt":
+                    if self.analysis is None:
+                        raise RuntimeError("AppContainer unavailable")
+                    return dict(data=self.analysis.shell(args["cmd"]))
                 return dict(data=sandbox.run(self.root, args["cmd"]))
             finally:
                 meta["shell_end_ns"] = time.monotonic_ns()
@@ -209,6 +223,11 @@ class Bridge:
             def handle(self):
                 self.connection.settimeout(5)
                 tool, args, sender = json.loads(self.rfile.readline(1024 * 1024))
+                if os.name == "nt":
+                    supplied = sender.pop("token", None)
+                    if not isinstance(supplied, str) or not secrets.compare_digest(supplied.encode(), token.encode()):
+                        self.wfile.write(b'{"error":"Unauthorized"}\n')
+                        return
                 result = bridge.call(tool, args, sender)
                 try:
                     self.wfile.write(json.dumps(result, allow_nan=False).encode() + b"\n")
@@ -217,7 +236,13 @@ class Bridge:
                 except (BrokenPipeError, ConnectionResetError):
                     bridge.log("tool.disconnected", tool=tool)
 
-        with endpoint(self.root) as path, socketserver.UnixStreamServer(path, Handler) as server:
+        server_type = socketserver.TCPServer if os.name == "nt" else socketserver.UnixStreamServer
+        with endpoint(self.root) as path, server_type(path, Handler) as server:
+            if os.name == "nt":
+                token = secrets.token_hex(32)
+                address_file = self.root / "trace/robot.endpoint"
+                with address_file.open("x") as f:
+                    f.write(f"{server.server_address[1]}:{token}")
             if self.driver:
                 # Keep all simulation and rendering on the caller thread.
                 def propagate(request, address):
@@ -227,7 +252,7 @@ class Bridge:
                 try:
                     yield server
                 finally:
-                    Path(path).unlink()
+                    (address_file if os.name == "nt" else Path(path)).unlink()
                 return
             thread = threading.Thread(target=server.serve_forever, args=(.03,), daemon=True)
             thread.start()
@@ -239,4 +264,4 @@ class Bridge:
                     self.changed.notify_all()
                 server.shutdown()
                 thread.join()
-                Path(path).unlink()
+                (address_file if os.name == "nt" else Path(path)).unlink()

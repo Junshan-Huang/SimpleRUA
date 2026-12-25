@@ -93,6 +93,12 @@ class RealRobotEnvironment:
         try:
             while not stop.is_set() and not self._closed:
                 deadline = time.monotonic() + period
+                # Python 3.11 on Windows can put preview and first exposure in
+                # the same GetTickCount64 tick. Wait before sampling, never relabel a frame.
+                if tick == 0 and time.monotonic_ns() == self._stamp:
+                    stop.wait(time.get_clock_info("monotonic").resolution)
+                with self._cv:
+                    queued = len(self._events)
                 rgb, state, stamp = self._read()
                 if stop.is_set() or self._closed:
                     return
@@ -107,7 +113,10 @@ class RealRobotEnvironment:
                         raise RuntimeError("Station fault") from self._failure
                     # A camera read can overlap an entire motion. Only an exposure
                     # taken after its end can satisfy the bridge's end_tick.
+                    # Equal clock ticks cannot prove a motion ended before exposure.
                     while self._events and self._events[0].mono_ns <= stamp:
+                        if self._events[0].mono_ns == stamp and len(events) >= queued:
+                            break
                         event = self._events.popleft()
                         events.append(replace(event, tick=tick))
                         step = event.data["step"]
